@@ -1,0 +1,1217 @@
+import io
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+import matplotlib.pyplot as plt
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+
+from graph import generar_grafico_2d
+from modelo_pl import (
+    cargar_json_modelo,
+    formatear_numero,
+    parsear_numero,
+    validar_funcion_objetivo,
+    validar_restricciones,
+)
+from solver_gran_m import GranM
+
+
+class VistaFormulacion(tk.Frame):
+    """Vista para formular manualmente o cargar desde JSON un modelo de PL."""
+
+    def __init__(self, parent, app):
+        super().__init__(parent)
+        self.app = app
+        self.entradas_z = []
+        self.entradas_restricciones = []
+        self.pack(fill="both", expand=True)
+        self._construir_ui()
+
+    def _construir_ui(self):
+        tk.Label(
+            self,
+            text="Definición del Modelo de Programación Lineal",
+            font=("Arial", 16, "bold"),
+        ).pack(anchor="w", pady=(0, 2))
+
+        tk.Label(
+            self,
+            text="Formatos numéricos: enteros (5), decimales (0.2 o 0,2) y fracciones (2/5).",
+            font=("Arial", 9, "italic"),
+            fg="#444444",
+        ).pack(anchor="w", pady=(0, 8))
+
+        frame_origen = tk.LabelFrame(self, text="Modo de Ingreso", padx=10, pady=8)
+        frame_origen.pack(fill="x", pady=(0, 6))
+
+        tk.Button(
+            frame_origen,
+            text="Abrir problema (.json)",
+            bg="#6f42c1",
+            fg="white",
+            font=("Arial", 9, "bold"),
+            command=self._abrir_json,
+        ).pack(side="left", padx=5)
+
+        tk.Button(
+            frame_origen,
+            text="Limpiar y reiniciar",
+            command=self._reiniciar_manual,
+        ).pack(side="left", padx=10)
+
+        frame_etapa1 = tk.LabelFrame(
+            self, text="1. Objetivo, Dimensiones y Función Objetivo", padx=10, pady=10
+        )
+        frame_etapa1.pack(fill="x", pady=5)
+
+        fila_dim = tk.Frame(frame_etapa1)
+        fila_dim.pack(fill="x", pady=5)
+
+        tk.Label(fila_dim, text="Objetivo:").pack(side="left", padx=5)
+        ttk.Combobox(
+            fila_dim,
+            textvariable=self.app.tipo_obj_var,
+            values=["MAXIMIZAR", "MINIMIZAR"],
+            state="readonly",
+            width=12,
+        ).pack(side="left", padx=5)
+
+        tk.Label(fila_dim, text="Variables (n):").pack(side="left", padx=5)
+        spin_n = tk.Spinbox(
+            fila_dim,
+            from_=1,
+            to=15,
+            textvariable=self.app.n_vars_var,
+            width=5,
+            command=self._al_cambiar_dimensiones,
+        )
+        spin_n.pack(side="left", padx=5)
+        spin_n.bind("<Return>", lambda _e: self._al_cambiar_dimensiones())
+        spin_n.bind("<FocusOut>", lambda _e: self._al_cambiar_dimensiones())
+
+        tk.Label(fila_dim, text="Restricciones (m):").pack(side="left", padx=5)
+        spin_m = tk.Spinbox(
+            fila_dim,
+            from_=1,
+            to=20,
+            textvariable=self.app.m_cons_var,
+            width=5,
+            command=self._al_cambiar_dimensiones,
+        )
+        spin_m.pack(side="left", padx=5)
+        spin_m.bind("<Return>", lambda _e: self._al_cambiar_dimensiones())
+        spin_m.bind("<FocusOut>", lambda _e: self._al_cambiar_dimensiones())
+
+        self.frame_z = tk.Frame(frame_etapa1)
+        self.frame_z.pack(fill="x", pady=8)
+
+        valores_z_previos = (
+            self.app.modelo_actual["coef_z"] if self.app.modelo_actual else None
+        )
+        self._construir_campos_z(valores_z_previos)
+
+        tk.Button(
+            frame_etapa1,
+            text="Continuar a Restricciones",
+            bg="#1f77b4",
+            fg="white",
+            command=self._validar_y_abrir_etapa2,
+        ).pack(anchor="e", pady=5)
+
+        self.frame_etapa2 = tk.LabelFrame(
+            self, text="2. Restricciones y Signo de Variables", padx=10, pady=10
+        )
+        self.frame_etapa3 = tk.LabelFrame(
+            self, text="3. Modo y Formato de Solución", padx=10, pady=10
+        )
+
+        if self.app.modelo_actual:
+            self._validar_y_abrir_etapa2(
+                restricciones_previas=self.app.modelo_actual["restricciones"]
+            )
+            self._validar_y_abrir_etapa3()
+
+    def _obtener_dimensiones(self):
+        try:
+            n = self.app.n_vars_var.get()
+            m = self.app.m_cons_var.get()
+        except tk.TclError:
+            messagebox.showerror(
+                "Dimensiones inválidas",
+                "Ingrese números enteros válidos para variables (n) y restricciones (m).",
+            )
+            return None
+
+        if not (1 <= n <= 15) or not (1 <= m <= 20):
+            messagebox.showerror(
+                "Dimensiones fuera de rango",
+                "Las variables (n) deben estar entre 1 y 15, y las restricciones (m) entre 1 y 20.",
+            )
+            return None
+
+        return n, m
+
+    def _abrir_json(self):
+        ruta = filedialog.askopenfilename(
+            title="Seleccionar archivo de modelo (.json)",
+            filetypes=[("Archivos JSON", "*.json"), ("Todos los archivos", "*.*")],
+        )
+        if not ruta:
+            return
+
+        exito, resultado = cargar_json_modelo(ruta)
+        if not exito:
+            messagebox.showerror("Error al cargar JSON", resultado)
+            return
+
+        self.app.tipo_obj_var.set(resultado["tipo_objetivo"])
+        self.app.n_vars_var.set(resultado["n_vars"])
+        self.app.m_cons_var.set(resultado["m_cons"])
+        self.app.permitir_neg_var.set(resultado["permitir_negativos"])
+        self.app.modelo_actual = resultado
+        self.app.mostrar_vista_formulacion()
+        messagebox.showinfo("Modelo cargado", "El archivo JSON se cargó correctamente.")
+
+    def _reiniciar_manual(self):
+        self.app.modelo_actual = None
+        self.app.tipo_obj_var.set("MAXIMIZAR")
+        self.app.n_vars_var.set(2)
+        self.app.m_cons_var.set(3)
+        self.app.permitir_neg_var.set(False)
+        self.app.mostrar_vista_formulacion()
+
+    def _al_cambiar_dimensiones(self):
+        dims = self._obtener_dimensiones()
+        if dims is None:
+            return
+        self.app.modelo_actual = None
+        self._construir_campos_z(n_vars=dims[0])
+        self.frame_etapa2.pack_forget()
+        self.frame_etapa3.pack_forget()
+
+    def _construir_campos_z(self, valores_previos=None, n_vars=None):
+        for w in self.frame_z.winfo_children():
+            w.destroy()
+        self.entradas_z.clear()
+
+        tk.Label(self.frame_z, text="Z = ", font=("Arial", 10, "bold")).pack(side="left")
+        if n_vars is None:
+            dims = self._obtener_dimensiones()
+            if dims is None:
+                return
+            n = dims[0]
+        else:
+            n = n_vars
+
+        for j in range(n):
+            entry = tk.Entry(self.frame_z, width=8, justify="center")
+            val_inicial = (
+                str(valores_previos[j])
+                if (valores_previos and j < len(valores_previos))
+                else "0"
+            )
+            entry.insert(0, val_inicial)
+            entry.pack(side="left", padx=3)
+            self.entradas_z.append(entry)
+
+            etiqueta = f"X{j+1} + " if j < n - 1 else f"X{j+1}"
+            tk.Label(self.frame_z, text=etiqueta).pack(side="left")
+
+    def _validar_y_abrir_etapa2(self, restricciones_previas=None):
+        dims = self._obtener_dimensiones()
+        if dims is None:
+            return
+        n, m = dims
+
+        try:
+            coef_z = [parsear_numero(e.get()) for e in self.entradas_z]
+        except ValueError as exc:
+            messagebox.showerror("Error de entrada", str(exc))
+            return
+
+        valido, msg = validar_funcion_objetivo(coef_z)
+        if not valido:
+            messagebox.showerror("Función Objetivo inválida", msg)
+            return
+
+        for w in self.frame_etapa2.winfo_children():
+            w.destroy()
+        self.frame_etapa2.pack(fill="x", pady=5)
+        self.entradas_restricciones.clear()
+
+        grid_rest = tk.Frame(self.frame_etapa2)
+        grid_rest.pack(fill="x", pady=5)
+
+        for i in range(m):
+            fila_entries = []
+            tk.Label(grid_rest, text=f"R{i+1}:", font=("Arial", 9, "bold")).grid(
+                row=i, column=0, padx=5, pady=3
+            )
+            col_actual = 1
+            tiene_prev = restricciones_previas and i < len(restricciones_previas)
+
+            for j in range(n):
+                e_a = tk.Entry(grid_rest, width=8, justify="center")
+                if tiene_prev and j < len(restricciones_previas[i]["coefs"]):
+                    val_a = str(restricciones_previas[i]["coefs"][j])
+                else:
+                    val_a = "1" if i == j else "0"
+                e_a.insert(0, val_a)
+                e_a.grid(row=i, column=col_actual, padx=2)
+                fila_entries.append(e_a)
+                col_actual += 1
+
+                txt_var = f"X{j+1} +" if j < n - 1 else f"X{j+1}"
+                tk.Label(grid_rest, text=txt_var).grid(row=i, column=col_actual, padx=2)
+                col_actual += 1
+
+            combo_signo = ttk.Combobox(
+                grid_rest, values=["<=", ">=", "="], state="readonly", width=4
+            )
+            combo_signo.set(restricciones_previas[i]["signo"] if tiene_prev else "<=")
+            combo_signo.grid(row=i, column=col_actual, padx=5)
+            col_actual += 1
+
+            e_b = tk.Entry(grid_rest, width=9, justify="center")
+            val_b = str(restricciones_previas[i]["b"]) if tiene_prev else "10"
+            e_b.insert(0, val_b)
+            e_b.grid(row=i, column=col_actual, padx=5)
+
+            self.entradas_restricciones.append((fila_entries, combo_signo, e_b))
+
+        tk.Checkbutton(
+            self.frame_etapa2,
+            text="Permitir variables sin restricción de signo (X_j libre)",
+            variable=self.app.permitir_neg_var,
+        ).pack(anchor="w", pady=5)
+
+        tk.Button(
+            self.frame_etapa2,
+            text="Continuar a Opciones de Solución",
+            bg="#1f77b4",
+            fg="white",
+            command=self._validar_y_abrir_etapa3,
+        ).pack(anchor="e", pady=5)
+
+    def _recopilar_y_validar_modelo(self):
+        dims = self._obtener_dimensiones()
+        if dims is None:
+            return False
+        n_vars, m_cons = dims
+
+        try:
+            coef_z = [parsear_numero(e.get()) for e in self.entradas_z]
+            restricciones = []
+            for fila_entries, combo_signo, e_b in self.entradas_restricciones:
+                coefs = [parsear_numero(e.get()) for e in fila_entries]
+                b_val = parsear_numero(e_b.get())
+                restricciones.append(
+                    {"coefs": coefs, "signo": combo_signo.get(), "b": b_val}
+                )
+        except ValueError as exc:
+            messagebox.showerror("Error de entrada", str(exc))
+            return False
+
+        valido_z, msg_z = validar_funcion_objetivo(coef_z)
+        if not valido_z:
+            messagebox.showerror("Error en Z", msg_z)
+            return False
+
+        valido_r, errores_r = validar_restricciones(restricciones, n_vars)
+        if not valido_r:
+            messagebox.showerror("Error en Restricciones", "\n".join(errores_r))
+            return False
+
+        self.app.modelo_actual = {
+            "tipo_objetivo": self.app.tipo_obj_var.get(),
+            "n_vars": n_vars,
+            "m_cons": m_cons,
+            "coef_z": coef_z,
+            "restricciones": restricciones,
+            "permitir_negativos": self.app.permitir_neg_var.get(),
+        }
+        return True
+
+    def _validar_y_abrir_etapa3(self):
+        if not self._recopilar_y_validar_modelo():
+            return
+
+        for w in self.frame_etapa3.winfo_children():
+            w.destroy()
+        self.frame_etapa3.pack(fill="x", pady=5)
+
+        fila_opciones = tk.Frame(self.frame_etapa3)
+        fila_opciones.pack(fill="x")
+
+        tk.Label(fila_opciones, text="Método: Gran M", font=("Arial", 9, "bold")).pack(
+            side="left", padx=(5, 10)
+        )
+        tk.Radiobutton(
+            fila_opciones,
+            text="Paso a paso",
+            variable=self.app.modo_sol_var,
+            value="Paso a paso",
+        ).pack(side="left", padx=8)
+        tk.Radiobutton(
+            fila_opciones,
+            text="Solución directa",
+            variable=self.app.modo_sol_var,
+            value="Solución directa",
+        ).pack(side="left", padx=8)
+        tk.Checkbutton(
+            fila_opciones,
+            text="Fracciones exactas",
+            variable=self.app.fracciones_var,
+        ).pack(side="left", padx=12)
+
+        tk.Button(
+            fila_opciones,
+            text="Resolver Problema",
+            bg="#2ca02c",
+            fg="white",
+            font=("Arial", 10, "bold"),
+            command=self._ejecutar,
+        ).pack(side="right", padx=10)
+
+    def _ejecutar(self):
+        if self._recopilar_y_validar_modelo():
+            self.app.mostrar_vista_resultados()
+
+
+class VistaResultados(tk.Frame):
+    """Vista para presentar paso a paso, solución directa, gráfico 2D y sensibilidad."""
+
+    def __init__(self, parent, app):
+        super().__init__(parent)
+        self.app = app
+        self.pack(fill="both", expand=True)
+        self._construir_ui()
+
+    def _formatear_op_pivote(self, op, usar_frac):
+        tipo = op["tipo"]
+        if tipo == "normalizar":
+            piv_txt = formatear_numero(op["pivote"], usar_frac)
+            return (
+                f"Ec. ({op['fila_destino']}) ← Ec. ({op['fila_destino']}) / ({piv_txt})   "
+                f"[{op['nota']}]"
+            )
+        if tipo == "eliminar_fila":
+            fac_txt = formatear_numero(op["factor"], usar_frac)
+            return (
+                f"Ec. ({op['fila_destino']}) ← Ec. ({op['fila_destino']}) - "
+                f"({fac_txt}) · Ec. ({op['fila_pivote']})"
+            )
+        if tipo == "eliminar_fila_0":
+            fac_txt = op["factor_m"].formatear(usar_frac)
+            return f"Ec. (0) ← Ec. (0) - ({fac_txt}) · Ec. ({op['fila_pivote']})"
+        return str(op)
+
+    def _escapar_pdf(self, texto):
+        return (
+            str(texto)
+            .replace("\\", "\\\\")
+            .replace("(", "\\(")
+            .replace(")", "\\)")
+        )
+
+    def _sanear_latin1(self, texto):
+        reemplazos = {
+            "←": "<-",
+            "·": "*",
+            "∞": "inf",
+            "−": "-",
+            "–": "-",
+            "—": "-",
+            "“": '"',
+            "”": '"',
+            "’": "'",
+        }
+        s = str(texto)
+        for k, v in reemplazos.items():
+            s = s.replace(k, v)
+        return s.encode("latin-1", errors="replace").decode("latin-1")
+
+    def _construir_lineas_pdf(self, mod, res, usar_frac):
+        info_estandar = res["info_estandar"]
+        lineas = [
+            "SOLUCION PASO A PASO - METODO DE LA GRAN M",
+            f"Objetivo: {mod['tipo_objetivo']} | Variables: {mod['n_vars']} | Restricciones: {mod['m_cons']}",
+            "",
+            "=== 1. FORMA AUMENTADA ===",
+            f"Variables: {', '.join(info_estandar['nombres_vars'])} | Base inicial: {', '.join(info_estandar['vars_basicas_iniciales'])}",
+        ]
+        for idx, eq in enumerate(info_estandar["forma_estandar"], start=1):
+            lineas.append(f"  ({idx}) {eq}")
+
+        if res.get("operaciones_eliminacion"):
+            lineas.append("")
+            lineas.append("=== 2. ELIMINACION DE ARTIFICIALES EN ECUACION (0) ===")
+            for op in res["operaciones_eliminacion"]:
+                mult_txt = formatear_numero(op["mult_m"], usar_frac)
+                lineas.append(
+                    f"  Ec. (0) <- Ec. (0) + ({mult_txt}M) * Ec. ({op['fila_origen']}) [Eliminar {op['var_artificial']}]"
+                )
+
+        for tab in res["iteraciones"]:
+            num_it = tab["iteracion"]
+            lineas.append("")
+            lineas.append(f"=== ITERACION = {num_it} ===")
+            cols = ["Ec#", "VB", "Z"] + tab["nombres_vars"] + ["LD", "Razon"]
+            lineas.append(" | ".join(cols))
+
+            f0_vals = (
+                ["(0)", "Z", "-1"]
+                + [t.formatear(usar_frac) for t in tab["fila_0_coefs"]]
+                + [tab["fila_0_rhs"].formatear(usar_frac), "-"]
+            )
+            lineas.append(" | ".join(f0_vals))
+
+            for i, r in enumerate(tab["filas_restricciones"]):
+                vb = tab["vars_basicas"][i]
+                coefs_txt = [formatear_numero(c, usar_frac) for c in r["coefs"]]
+                rhs_txt = formatear_numero(r["b"], usar_frac)
+                razon_txt = formatear_numero(tab["razones"][i], usar_frac)
+                fila_vals = [f"({i+1})", vb, "0"] + coefs_txt + [rhs_txt, razon_txt]
+                lineas.append(" | ".join(fila_vals))
+
+            lineas.append(f"Entrante: {tab['justificacion_entrante']}")
+            lineas.append(f"Saliente: {tab['justificacion_saliente']}")
+
+            if tab["var_entrante"] is not None and tab["var_saliente"] is not None:
+                piv_txt = formatear_numero(tab["elemento_pivote"], usar_frac)
+                lineas.append(
+                    f"Pivote: {piv_txt} en fila ({tab['fila_pivote'] + 1}), columna {tab['var_entrante']}"
+                )
+                lineas.append(f"Operaciones hacia Iteracion {num_it + 1}:")
+                for op in tab["operaciones_pivote"]:
+                    lineas.append(f"  {self._formatear_op_pivote(op, usar_frac)}")
+
+        lineas.append("")
+        lineas.append("=== RESULTADO FINAL DE LA OPTIMIZACION ===")
+        estado = res["estado"]
+        if estado in ("INFACTIBLE", "NO_ACOTADO"):
+            lineas.append(res["mensaje_estado"])
+        else:
+            z_txt = formatear_numero(res["valor_z"], usar_frac)
+            lineas.append(f"{res['mensaje_estado']} | Valor optimo Z* = {z_txt}")
+            vars_txt = " | ".join(
+                [
+                    f"{var} = {formatear_numero(val, usar_frac)}"
+                    for var, val in res["solucion_x"].items()
+                ]
+            )
+            lineas.append(f"Variables de decision: {vars_txt}")
+            if res.get("holguras_excesos"):
+                holg_txt = " | ".join(
+                    [
+                        f"{h['restriccion']} ({h['tipo']}): {formatear_numero(h['valor'], usar_frac)}"
+                        for h in res["holguras_excesos"]
+                    ]
+                )
+                lineas.append(f"Holguras / Excesos: {holg_txt}")
+            if res.get("es_multiple"):
+                lineas.append(
+                    f"Soluciones optimas multiples detectadas (variables no basicas con costo reducido 0: {', '.join(res['vars_alternativas'])})."
+                )
+                if res.get("solucion_alternativa"):
+                    alt_txt = ", ".join(
+                        [
+                            f"{k} = {formatear_numero(v, usar_frac)}"
+                            for k, v in res["solucion_alternativa"].items()
+                        ]
+                    )
+                    lineas.append(f"Vertice optimo alternativo: ({alt_txt}) con Z* = {z_txt}.")
+            if res.get("es_degenerado"):
+                lineas.append(
+                    "Solucion degenerada: al menos una variable basica vale 0 o hubo empate en razon minima."
+                )
+
+        sens = res.get("sensibilidad")
+        lineas.append("")
+        lineas.append("=== ANALISIS DE SENSIBILIDAD ===")
+        if not sens:
+            lineas.append(
+                "No disponible: el analisis de sensibilidad requiere una solucion optima factible."
+            )
+        else:
+            lineas.append("--- 1. Precios Sombra por Restriccion ---")
+            for ps in sens["precios_sombra"]:
+                val_txt = formatear_numero(ps["precio_sombra"], usar_frac)
+                b_txt = formatear_numero(ps["b_orig"], usar_frac)
+                lineas.append(
+                    f"  * {ps['restriccion']} ({ps['signo_orig']} {b_txt}): Precio sombra = {val_txt} | {ps['interpretacion']}"
+                )
+
+            lineas.append("")
+            lineas.append("--- 2. Costos Reducidos ---")
+            for cr in sens["costos_reducidos"]:
+                cr_txt = cr["costo_reducido"].formatear(usar_frac)
+                val_txt = formatear_numero(cr["valor_actual"], usar_frac)
+                estado_v = "Basica" if cr["es_basica"] else "No basica"
+                lineas.append(
+                    f"  * {cr['variable']} [{estado_v}, valor={val_txt}]: Costo reducido = {cr_txt} | {cr['interpretacion']}"
+                )
+
+            lineas.append("")
+            lineas.append("--- 3. Rango de Coeficientes de la Funcion Objetivo (c_j) ---")
+            for rc in sens["rangos_coef_z"]:
+                act_txt = formatear_numero(rc["valor_actual"], usar_frac)
+                min_txt = (
+                    formatear_numero(rc["minimo"], usar_frac)
+                    if rc["minimo"] is not None
+                    else "-inf"
+                )
+                max_txt = (
+                    formatear_numero(rc["maximo"], usar_frac)
+                    if rc["maximo"] is not None
+                    else "+inf"
+                )
+                lineas.append(
+                    f"  * {rc['variable']}: actual={act_txt} | rango=[{min_txt}, {max_txt}] | {rc['nota']}"
+                )
+
+            lineas.append("")
+            lineas.append("--- 4. Rango de Lados Derechos (b_i) ---")
+            for rb in sens["rangos_rhs"]:
+                act_txt = formatear_numero(rb["valor_actual"], usar_frac)
+                min_txt = (
+                    formatear_numero(rb["minimo"], usar_frac)
+                    if rb["minimo"] is not None
+                    else "-inf"
+                )
+                max_txt = (
+                    formatear_numero(rb["maximo"], usar_frac)
+                    if rb["maximo"] is not None
+                    else "+inf"
+                )
+                lineas.append(
+                    f"  * {rb['restriccion']}: actual={act_txt} | rango factible=[{min_txt}, {max_txt}]"
+                )
+
+        if mod["n_vars"] != 2:
+            lineas.append("")
+            lineas.append("=== SOLUCION GRAFICA ===")
+            lineas.append(
+                f"No aplica: el metodo grafico 2D solo es apto para modelos con n = 2 variables (actual: n = {mod['n_vars']})."
+            )
+
+        return [self._sanear_latin1(ln) for ln in lineas]
+
+    def _generar_imagen_grafico_jpeg(self, mod, res):
+        if mod["n_vars"] != 2:
+            return None
+
+        fig_pdf = generar_grafico_2d(
+            mod["tipo_objetivo"],
+            [float(c) for c in mod["coef_z"]],
+            [
+                {
+                    "coefs": [float(a) for a in r["coefs"]],
+                    "signo": r["signo"],
+                    "b": float(r["b"]),
+                }
+                for r in mod["restricciones"]
+            ],
+            permitir_negativos=mod["permitir_negativos"],
+            estado_solver=res["estado"],
+            es_multiple=res["es_multiple"],
+        )
+        dpi = 150
+        fig_pdf.set_dpi(dpi)
+        w_px = int(round(fig_pdf.get_figwidth() * dpi))
+        h_px = int(round(fig_pdf.get_figheight() * dpi))
+
+        buf = io.BytesIO()
+        fig_pdf.savefig(buf, format="jpg", dpi=dpi, pil_kwargs={"quality": 92})
+        plt.close(fig_pdf)
+        return buf.getvalue(), w_px, h_px
+
+    def _escribir_pdf_simple(self, ruta_pdf, lineas, imagen_grafico=None):
+        ancho, alto = 612, 792
+        margen_x = 40
+        margen_sup = 750
+        margen_inf = 45
+        tam_fuente = 9
+        interlinea = 13
+        max_chars = 92
+
+        lineas_envueltas = []
+        for ln in lineas:
+            if not ln:
+                lineas_envueltas.append("")
+                continue
+            actual = ln
+            while len(actual) > max_chars:
+                corte = actual.rfind(" ", 0, max_chars)
+                if corte <= 0:
+                    corte = max_chars
+                lineas_envueltas.append(actual[:corte])
+                actual = "  " + actual[corte:].lstrip()
+            lineas_envueltas.append(actual)
+
+        lineas_por_pagina = max(1, int((margen_sup - margen_inf) // interlinea))
+        paginas = [
+            lineas_envueltas[i : i + lineas_por_pagina]
+            for i in range(0, len(lineas_envueltas), lineas_por_pagina)
+        ] or [[""]]
+
+        objetos = {}
+        next_id = 1
+
+        def alloc_id():
+            nonlocal next_id
+            oid = next_id
+            next_id += 1
+            return oid
+
+        catalog_id = alloc_id()
+        pages_id = alloc_id()
+        font_id = alloc_id()
+
+        font_def = (
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Courier "
+            "/Encoding /WinAnsiEncoding >>"
+        )
+        objetos[font_id] = f"{font_id} 0 obj\n{font_def}\nendobj\n"
+
+        page_ids = []
+        for pag_lineas in paginas:
+            content_id = alloc_id()
+            page_id = alloc_id()
+            page_ids.append(page_id)
+
+            cmds = [
+                "BT",
+                f"/F1 {tam_fuente} Tf",
+                f"{margen_x} {margen_sup} Td",
+                f"{interlinea} TL",
+            ]
+            for idx_l, texto in enumerate(pag_lineas):
+                esc = self._escapar_pdf(texto)
+                if idx_l == 0:
+                    cmds.append(f"({esc}) Tj")
+                else:
+                    cmds.append(f"T* ({esc}) Tj")
+            cmds.append("ET")
+            stream_data = "\n".join(cmds).encode("latin-1", errors="replace")
+            objetos[content_id] = (
+                f"{content_id} 0 obj\n<< /Length {len(stream_data)} >>\nstream\n".encode("latin-1")
+                + stream_data
+                + b"\nendstream\nendobj\n"
+            )
+            objetos[page_id] = (
+                f"{page_id} 0 obj\n<< /Type /Page /Parent {pages_id} 0 R "
+                f"/MediaBox [0 0 {ancho} {alto}] "
+                f"/Resources << /Font << /F1 {font_id} 0 R >> >> "
+                f"/Contents {content_id} 0 R >>\nendobj\n"
+            )
+
+        if imagen_grafico is not None:
+            jpeg_bytes, img_w, img_h = imagen_grafico
+            img_id = alloc_id()
+            img_content_id = alloc_id()
+            img_page_id = alloc_id()
+            page_ids.append(img_page_id)
+
+            objetos[img_id] = (
+                f"{img_id} 0 obj\n"
+                f"<< /Type /XObject /Subtype /Image /Width {img_w} /Height {img_h} "
+                f"/ColorSpace /DeviceRGB /BitsPerComponent 8 "
+                f"/Filter /DCTDecode /Length {len(jpeg_bytes)} >>\nstream\n".encode("ascii")
+                + jpeg_bytes
+                + b"\nendstream\nendobj\n"
+            )
+
+            max_w_pt = ancho - 2 * margen_x
+            max_h_pt = 460.0
+            escala = min(max_w_pt / img_w, max_h_pt / img_h)
+            draw_w = img_w * escala
+            draw_h = img_h * escala
+            pos_x = (ancho - draw_w) / 2.0
+            pos_y = margen_sup - 40.0 - draw_h
+
+            titulo_graf = self._escapar_pdf("=== SOLUCION GRAFICA (METODO GRAFICO 2D) ===")
+            subtitulo_graf = self._escapar_pdf(
+                "Representacion de restricciones, region factible, vertices y funcion objetivo:"
+            )
+            cmds_img = [
+                "BT",
+                "/F1 11 Tf",
+                f"{margen_x} {margen_sup} Td",
+                f"({titulo_graf}) Tj",
+                "/F1 9 Tf",
+                "0 -18 Td",
+                f"({subtitulo_graf}) Tj",
+                "ET",
+                "q",
+                f"{draw_w:.2f} 0 0 {draw_h:.2f} {pos_x:.2f} {pos_y:.2f} cm",
+                "/Im1 Do",
+                "Q",
+            ]
+            img_stream = "\n".join(cmds_img).encode("latin-1", errors="replace")
+            objetos[img_content_id] = (
+                f"{img_content_id} 0 obj\n<< /Length {len(img_stream)} >>\nstream\n".encode("latin-1")
+                + img_stream
+                + b"\nendstream\nendobj\n"
+            )
+            objetos[img_page_id] = (
+                f"{img_page_id} 0 obj\n<< /Type /Page /Parent {pages_id} 0 R "
+                f"/MediaBox [0 0 {ancho} {alto}] "
+                f"/Resources << /Font << /F1 {font_id} 0 R >> /XObject << /Im1 {img_id} 0 R >> >> "
+                f"/Contents {img_content_id} 0 R >>\nendobj\n"
+            )
+
+        kids_str = " ".join(f"{pid} 0 R" for pid in page_ids)
+        objetos[pages_id] = (
+            f"{pages_id} 0 obj\n<< /Type /Pages /Kids [{kids_str}] /Count {len(page_ids)} >>\nendobj\n"
+        )
+        objetos[catalog_id] = (
+            f"{catalog_id} 0 obj\n<< /Type /Catalog /Pages {pages_id} 0 R >>\nendobj\n"
+        )
+
+        ordered_ids = sorted(objetos.keys())
+        pdf_bytes = bytearray(b"%PDF-1.4\n")
+        offsets = {}
+
+        for oid in ordered_ids:
+            offsets[oid] = len(pdf_bytes)
+            bloque = objetos[oid]
+            if isinstance(bloque, str):
+                pdf_bytes.extend(bloque.encode("latin-1", errors="replace"))
+            else:
+                pdf_bytes.extend(bloque)
+
+        xref_pos = len(pdf_bytes)
+        max_obj = max(ordered_ids)
+        pdf_bytes.extend(f"xref\n0 {max_obj + 1}\n".encode("ascii"))
+        pdf_bytes.extend(b"0000000000 65535 f \n")
+        for i in range(1, max_obj + 1):
+            if i in offsets:
+                pdf_bytes.extend(f"{offsets[i]:010d} 00000 n \n".encode("ascii"))
+            else:
+                pdf_bytes.extend(b"0000000000 65535 f \n")
+
+        trailer = (
+            f"trailer\n<< /Size {max_obj + 1} /Root {catalog_id} 0 R >>\n"
+            f"startxref\n{xref_pos}\n%%EOF\n"
+        )
+        pdf_bytes.extend(trailer.encode("ascii"))
+
+        with open(ruta_pdf, "wb") as f:
+            f.write(pdf_bytes)
+
+    def exportar_paso_a_paso_pdf(self, mod, res, usar_frac):
+        ruta = filedialog.asksaveasfilename(
+            title="Exportar solución paso a paso a PDF",
+            defaultextension=".pdf",
+            filetypes=[("Archivos PDF", "*.pdf")],
+            initialfile="solucion_paso_a_paso_gran_m.pdf",
+        )
+        if not ruta:
+            return
+        try:
+            lineas = self._construir_lineas_pdf(mod, res, usar_frac)
+            imagen_grafico = self._generar_imagen_grafico_jpeg(mod, res)
+            self._escribir_pdf_simple(ruta, lineas, imagen_grafico=imagen_grafico)
+            messagebox.showinfo(
+                "PDF exportado",
+                f"La solución paso a paso se exportó correctamente en:\n{ruta}",
+            )
+        except Exception as exc:
+            messagebox.showerror("Error al exportar PDF", f"No se pudo guardar el PDF:\n{exc}")
+
+    def _construir_ui(self):
+        mod = self.app.modelo_actual
+        usar_frac = self.app.fracciones_var.get()
+
+        barra_top = tk.Frame(self)
+        barra_top.pack(fill="x", pady=(0, 10))
+
+        tk.Button(
+            barra_top,
+            text="Editar modelo",
+            command=self.app.mostrar_vista_formulacion,
+        ).pack(side="left", padx=5)
+        tk.Button(
+            barra_top,
+            text="Guardar (.json)",
+            command=self.app.guardar_json,
+        ).pack(side="left", padx=5)
+
+        solver = GranM(
+            mod["tipo_objetivo"],
+            mod["coef_z"],
+            mod["restricciones"],
+            permitir_negativos=mod["permitir_negativos"],
+        )
+        res = solver.resolver()
+
+        tk.Button(
+            barra_top,
+            text="Exportar Paso a Paso (.pdf)",
+            bg="#d9534f",
+            fg="white",
+            font=("Arial", 9, "bold"),
+            command=lambda m=mod, r=res, f=usar_frac: self.exportar_paso_a_paso_pdf(
+                m, r, f
+            ),
+        ).pack(side="left", padx=5)
+
+        notebook = ttk.Notebook(self)
+        notebook.pack(fill="both", expand=True)
+
+        tab_pasos = tk.Frame(notebook, padx=10, pady=10)
+        tab_grafico = tk.Frame(notebook, padx=10, pady=10)
+        tab_sensibilidad = tk.Frame(notebook, padx=10, pady=10)
+
+        notebook.add(tab_pasos, text="Solución / Paso a Paso")
+        notebook.add(tab_grafico, text="Método Gráfico")
+        notebook.add(tab_sensibilidad, text="Análisis de Sensibilidad")
+
+        if self.app.modo_sol_var.get() == "Paso a paso":
+            self._construir_paso_a_paso(tab_pasos, mod, res, usar_frac)
+        else:
+            self._dibujar_resumen_solucion(tab_pasos, res, usar_frac)
+
+        if mod["n_vars"] == 2:
+            plt.close("all")
+            fig_2d = generar_grafico_2d(
+                mod["tipo_objetivo"],
+                [float(c) for c in mod["coef_z"]],
+                [
+                    {
+                        "coefs": [float(a) for a in r["coefs"]],
+                        "signo": r["signo"],
+                        "b": float(r["b"]),
+                    }
+                    for r in mod["restricciones"]
+                ],
+                permitir_negativos=mod["permitir_negativos"],
+                estado_solver=res["estado"],
+                es_multiple=res["es_multiple"],
+            )
+            canvas = FigureCanvasTkAgg(fig_2d, master=tab_grafico)
+            canvas.draw()
+            canvas.get_tk_widget().pack(fill="both", expand=True)
+        else:
+            tk.Label(
+                tab_grafico,
+                text="El método gráfico 2D solo está disponible para modelos de 2 variables de decisión.",
+                font=("Arial", 12, "bold"),
+                fg="#d9534f",
+            ).pack(pady=40)
+
+        self._construir_sensibilidad(tab_sensibilidad, res, usar_frac)
+
+    def _construir_paso_a_paso(self, contenedor, mod, res, usar_frac):
+        info_estandar = res["info_estandar"]
+
+        canvas_scroll = tk.Canvas(contenedor, highlightthickness=0)
+        scrollbar_y = ttk.Scrollbar(
+            contenedor, orient="vertical", command=canvas_scroll.yview
+        )
+        frame_scrollable = tk.Frame(canvas_scroll)
+
+        frame_scrollable.bind(
+            "<Configure>",
+            lambda e: canvas_scroll.configure(scrollregion=canvas_scroll.bbox("all")),
+        )
+        win_id = canvas_scroll.create_window((0, 0), window=frame_scrollable, anchor="nw")
+        canvas_scroll.bind(
+            "<Configure>", lambda e: canvas_scroll.itemconfig(win_id, width=e.width)
+        )
+        canvas_scroll.configure(yscrollcommand=scrollbar_y.set)
+
+        def _on_mousewheel(event):
+            if not canvas_scroll.winfo_exists():
+                return
+            if event.num == 4:
+                canvas_scroll.yview_scroll(-1, "units")
+            elif event.num == 5:
+                canvas_scroll.yview_scroll(1, "units")
+            elif event.delta:
+                canvas_scroll.yview_scroll(int(-1 * (event.delta / 120)), "units")
+
+        self.app.root.bind_all("<Button-4>", _on_mousewheel)
+        self.app.root.bind_all("<Button-5>", _on_mousewheel)
+        self.app.root.bind_all("<MouseWheel>", _on_mousewheel)
+
+        canvas_scroll.pack(side="left", fill="both", expand=True)
+        scrollbar_y.pack(side="right", fill="y")
+
+        texto_info = tk.Text(
+            frame_scrollable, height=9, wrap="word", font=("Consolas", 10)
+        )
+        texto_info.pack(fill="x", pady=(0, 10))
+
+        texto_info.insert(
+            "end", f"=== 1. FORMA AUMENTADA ({mod['tipo_objetivo']}) ===\n"
+        )
+        texto_info.insert(
+            "end",
+            f"Variables: {', '.join(info_estandar['nombres_vars'])}  |  "
+            f"Base inicial: {', '.join(info_estandar['vars_basicas_iniciales'])}\n",
+        )
+        for idx, eq in enumerate(info_estandar["forma_estandar"], start=1):
+            texto_info.insert("end", f"  ({idx}) {eq}\n")
+
+        if res["operaciones_eliminacion"]:
+            texto_info.insert(
+                "end", "\n=== 2. ELIMINACIÓN DE ARTIFICIALES EN ECUACIÓN (0) ===\n"
+            )
+            for op in res["operaciones_eliminacion"]:
+                mult_txt = formatear_numero(op["mult_m"], usar_frac)
+                texto_info.insert(
+                    "end",
+                    f"  Ec. (0) ← Ec. (0) + ({mult_txt}M) · Ec. ({op['fila_origen']})   "
+                    f"[Eliminar {op['var_artificial']}]\n",
+                )
+
+        texto_info.config(state="disabled")
+
+        for tab in res["iteraciones"]:
+            num_it = tab["iteracion"]
+            frame_it = tk.LabelFrame(
+                frame_scrollable,
+                text=f"Iteración = {num_it}",
+                font=("Arial", 11, "bold"),
+                fg="#1f77b4",
+                padx=8,
+                pady=6,
+            )
+            frame_it.pack(fill="x", pady=6)
+
+            columnas = ["Ec #", "VB", "Z"] + tab["nombres_vars"] + ["Lado derecho", "Razón"]
+            tabla_tree = ttk.Treeview(
+                frame_it,
+                columns=columnas,
+                show="headings",
+                height=len(tab["vars_basicas"]) + 1,
+            )
+
+            scroll_x = ttk.Scrollbar(
+                frame_it, orient="horizontal", command=tabla_tree.xview
+            )
+            tabla_tree.configure(xscrollcommand=scroll_x.set)
+
+            for col in columnas:
+                tabla_tree.heading(col, text=col)
+                ancho = (
+                    55
+                    if col in ["Ec #", "VB", "Z"]
+                    else (120 if col == "Lado derecho" else 90)
+                )
+                tabla_tree.column(
+                    col, width=ancho, minwidth=ancho, anchor="center", stretch=False
+                )
+
+            vals_f0 = (
+                ["(0)", "Z", "-1"]
+                + [t.formatear(usar_frac) for t in tab["fila_0_coefs"]]
+                + [tab["fila_0_rhs"].formatear(usar_frac), "-"]
+            )
+            tabla_tree.insert("", "end", values=vals_f0)
+
+            for i, r in enumerate(tab["filas_restricciones"]):
+                vb = tab["vars_basicas"][i]
+                coefs_txt = [formatear_numero(c, usar_frac) for c in r["coefs"]]
+                rhs_txt = formatear_numero(r["b"], usar_frac)
+                razon_txt = formatear_numero(tab["razones"][i], usar_frac)
+
+                vals_fila = [f"({i+1})", vb, "0"] + coefs_txt + [rhs_txt, razon_txt]
+                tabla_tree.insert("", "end", values=vals_fila)
+
+            tabla_tree.pack(fill="x")
+            scroll_x.pack(fill="x")
+
+            tk.Label(
+                frame_it,
+                text=f"• Entrante: {tab['justificacion_entrante']}",
+                justify="left",
+                font=("Arial", 9),
+                wraplength=980,
+            ).pack(anchor="w", pady=(4, 1))
+
+            tk.Label(
+                frame_it,
+                text=f"• Saliente: {tab['justificacion_saliente']}",
+                justify="left",
+                font=("Arial", 9),
+                wraplength=980,
+            ).pack(anchor="w", pady=(1, 2))
+
+            if tab["var_entrante"] is not None and tab["var_saliente"] is not None:
+                piv_txt = formatear_numero(tab["elemento_pivote"], usar_frac)
+                ops_lineas = [
+                    self._formatear_op_pivote(op, usar_frac)
+                    for op in tab["operaciones_pivote"]
+                ]
+                detalle = (
+                    f"• Pivote: {piv_txt} en fila ({tab['fila_pivote'] + 1}), columna {tab['var_entrante']}\n"
+                    f"• Operaciones hacia Iteración {num_it + 1}:\n   "
+                    + "\n   ".join(ops_lineas)
+                )
+                tk.Label(
+                    frame_it, text=detalle, justify="left", font=("Consolas", 9)
+                ).pack(anchor="w", pady=(2, 0))
+
+        self._dibujar_resumen_solucion(frame_scrollable, res, usar_frac)
+
+    def _dibujar_resumen_solucion(self, padre, res, usar_frac):
+        frame_res = tk.LabelFrame(
+            padre,
+            text="Resultado Final de la Optimización",
+            padx=12,
+            pady=10,
+            font=("Arial", 11, "bold"),
+        )
+        frame_res.pack(fill="x", pady=10)
+
+        estado = res["estado"]
+        if estado in ("INFACTIBLE", "NO_ACOTADO"):
+            tk.Label(
+                frame_res,
+                text=res["mensaje_estado"],
+                fg="#b21f2d" if estado == "INFACTIBLE" else "#856404",
+                font=("Arial", 10, "bold"),
+                wraplength=950,
+                justify="left",
+            ).pack(anchor="w")
+            return
+
+        z_txt = formatear_numero(res["valor_z"], usar_frac)
+        tk.Label(
+            frame_res,
+            text=f"{res['mensaje_estado']}   |   Valor óptimo Z* = {z_txt}",
+            fg="#1e7e34",
+            font=("Arial", 11, "bold"),
+        ).pack(anchor="w", pady=(0, 6))
+
+        vars_txt = "   |   ".join(
+            [
+                f"{var} = {formatear_numero(val, usar_frac)}"
+                for var, val in res["solucion_x"].items()
+            ]
+        )
+        tk.Label(
+            frame_res,
+            text=f"Variables de decisión: {vars_txt}",
+            font=("Consolas", 10, "bold"),
+        ).pack(anchor="w", pady=3)
+
+        if res["holguras_excesos"]:
+            holg_txt = "   |   ".join(
+                [
+                    f"{h['restriccion']} ({h['tipo']}): {formatear_numero(h['valor'], usar_frac)}"
+                    for h in res["holguras_excesos"]
+                ]
+            )
+            tk.Label(
+                frame_res,
+                text=f"Holguras / Excesos: {holg_txt}",
+                font=("Consolas", 9),
+                wraplength=950,
+                justify="left",
+            ).pack(anchor="w", pady=3)
+
+        if res["es_multiple"]:
+            msg_mult = (
+                f"Soluciones óptimas múltiples detectadas (variables no básicas con costo reducido 0: "
+                f"{', '.join(res['vars_alternativas'])})."
+            )
+            if res["solucion_alternativa"]:
+                alt_txt = ", ".join(
+                    [
+                        f"{k} = {formatear_numero(v, usar_frac)}"
+                        for k, v in res["solucion_alternativa"].items()
+                    ]
+                )
+                msg_mult += f"\nVértice óptimo alternativo: ({alt_txt}) con Z* = {z_txt}."
+            tk.Label(
+                frame_res,
+                text=msg_mult,
+                fg="#0056b3",
+                font=("Arial", 9, "bold"),
+                justify="left",
+            ).pack(anchor="w", pady=4)
+
+        if res["es_degenerado"]:
+            tk.Label(
+                frame_res,
+                text="Solución degenerada: al menos una variable básica vale 0 o hubo empate en razón mínima.",
+                fg="#856404",
+                font=("Arial", 9, "bold"),
+            ).pack(anchor="w", pady=4)
+
+    def _construir_sensibilidad(self, contenedor, res, usar_frac):
+        sens = res.get("sensibilidad")
+        if not sens:
+            tk.Label(
+                contenedor,
+                text=res.get(
+                    "mensaje_estado",
+                    "El análisis de sensibilidad requiere una solución óptima factible.",
+                ),
+                font=("Arial", 10, "bold"),
+                fg="#b21f2d",
+            ).pack(pady=25)
+            return
+
+        txt = tk.Text(contenedor, wrap="word", font=("Consolas", 9))
+        txt.pack(fill="both", expand=True)
+
+        txt.insert("end", "=== 1. PRECIOS SOMBRA POR RESTRICCIÓN ===\n")
+        for ps in sens["precios_sombra"]:
+            val_txt = formatear_numero(ps["precio_sombra"], usar_frac)
+            b_txt = formatear_numero(ps["b_orig"], usar_frac)
+            txt.insert(
+                "end",
+                f"• {ps['restriccion']} ({ps['signo_orig']} {b_txt}): Precio sombra = {val_txt} | {ps['interpretacion']}\n",
+            )
+
+        txt.insert("end", "\n=== 2. COSTOS REDUCIDOS ===\n")
+        for cr in sens["costos_reducidos"]:
+            cr_txt = cr["costo_reducido"].formatear(usar_frac)
+            val_txt = formatear_numero(cr["valor_actual"], usar_frac)
+            estado_v = "Básica" if cr["es_basica"] else "No básica"
+            txt.insert(
+                "end",
+                f"• {cr['variable']} [{estado_v}, valor={val_txt}]: Costo reducido = {cr_txt} | {cr['interpretacion']}\n",
+            )
+
+        txt.insert("end", "\n=== 3. RANGO DE COEFICIENTES DE LA FUNCIÓN OBJETIVO (c_j) ===\n")
+        for rc in sens["rangos_coef_z"]:
+            act_txt = formatear_numero(rc["valor_actual"], usar_frac)
+            min_txt = (
+                formatear_numero(rc["minimo"], usar_frac)
+                if rc["minimo"] is not None
+                else "-∞"
+            )
+            max_txt = (
+                formatear_numero(rc["maximo"], usar_frac)
+                if rc["maximo"] is not None
+                else "+∞"
+            )
+            txt.insert(
+                "end",
+                f"• {rc['variable']}: actual={act_txt} | rango=[{min_txt}, {max_txt}] | {rc['nota']}\n",
+            )
+
+        txt.insert("end", "\n=== 4. RANGO DE LADOS DERECHOS (b_i) ===\n")
+        for rb in sens["rangos_rhs"]:
+            act_txt = formatear_numero(rb["valor_actual"], usar_frac)
+            min_txt = (
+                formatear_numero(rb["minimo"], usar_frac)
+                if rb["minimo"] is not None
+                else "-∞"
+            )
+            max_txt = (
+                formatear_numero(rb["maximo"], usar_frac)
+                if rb["maximo"] is not None
+                else "+∞"
+            )
+            txt.insert(
+                "end",
+                f"• {rb['restriccion']}: actual={act_txt} | rango factible=[{min_txt}, {max_txt}]\n",
+            )
+
+        txt.config(state="disabled")
