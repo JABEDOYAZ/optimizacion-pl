@@ -1,195 +1,264 @@
-import matplotlib.pyplot as plt # Importación de Matplotlib para la generación de gráficos en 2D
-import numpy as np # Importación de NumPy para manejo de mallas numéricas y cálculos vectoriales
+import matplotlib.pyplot as plt
+import numpy as np
 
-def generar_grafico_2d(tipo_obj, coef_z, restricciones, permitir_negativos=False):
+
+def _limpiar_cero(val, tol=1e-9):
+    return 0.0 if abs(val) < tol else float(val)
+
+
+def _evaluar_punto(px1, px2, restricciones, permitir_negativos):
+    if not permitir_negativos and (px1 < -1e-6 or px2 < -1e-6):
+        return False
+    for r in restricciones:
+        a1, a2, b = float(r["coefs"][0]), float(r["coefs"][1]), float(r["b"])
+        val_lh = a1 * px1 + a2 * px2
+        signo = r["signo"]
+        if signo == "<=" and val_lh > b + 1e-6:
+            return False
+        if signo == ">=" and val_lh < b - 1e-6:
+            return False
+        if signo == "=" and abs(val_lh - b) > 1e-6:
+            return False
+    return True
+
+
+def generar_grafico_2d(
+    tipo_obj,
+    coef_z,
+    restricciones,
+    permitir_negativos=False,
+    estado_solver="OPTIMO",
+    es_multiple=False,
+):
     """
-    Construye y retorna una figura de Matplotlib con el gráfico 2D de Programación Lineal:
+    Genera una figura Matplotlib con el gráfico 2D del problema de PL:
     - Región factible sombreada
     - Rectas de restricción rotuladas
-    - Vértices factibles identificados con su valor de Z
-    - Recta de la función objetivo en el punto óptimo (Isoutilidad / Isocosto)
-    - Manejo de regiones no acotadas o vacías (infactibles)
+    - Vértices factibles con su valor de Z
+    - Recta de isoutilidad / isocosto en el óptimo
+    - Indicadores claros para regiones vacías (infactibles), no acotadas o múltiples
     """
+    fig, ax = plt.subplots(figsize=(7.6, 5.4))
+    c1, c2 = float(coef_z[0]), float(coef_z[1])
 
-    fig, ax = plt.subplots(figsize=(8, 6)) # Creación de la figura y del eje principal de dibujo
-    
-    c1, c2 = coef_z[0], coef_z[1] # Extracción de los coeficientes c1 y c2 de la función objetivo
-    
-    # ---------------------------------------------------------
-    # PASO 1: Determinar las intersecciones y límites de los ejes
-    # ---------------------------------------------------------
-    puntos_interseccion = [] 
-    
+    rect_proc = [
+        (float(r["coefs"][0]), float(r["coefs"][1]), float(r["b"]), r["signo"])
+        for r in restricciones
+    ]
 
-    rectas = [] 
-    for r in restricciones: 
-        rectas.append((r["coefs"][0], r["coefs"][1], r["b"], r["signo"])) 
-        
-    # Si las variables no pueden ser negativas (X1 >= 0, X2 >= 0), agregamos las rectas de los ejes
-    if not permitir_negativos: # Evalúa la bandera de restricción de signo
-        rectas.append((1, 0, 0, ">=")) # Restricción implícita X1 >= 0
-        rectas.append((0, 1, 0, ">=")) # Restricción implícita X2 >= 0
-        
-    n_rectas = len(rectas) # Total de rectas a evaluar
-    for i in range(n_rectas): 
-        for j in range(i + 1, n_rectas): 
-            a11, a12, b1, _ = rectas[i] # Coeficientes de la primera recta
-            a21, a22, b2, _ = rectas[j] # Coeficientes de la segunda recta
-            
-            det = a11 * a22 - a12 * a21 # Determinante del sistema 2x2
-            if abs(det) != 0: # Si el determinante es distinto de cero, las rectas se cortan en un punto
-                x1_int = (b1 * a22 - a12 * b2) / det 
-                x2_int = (a11 * b2 - b1 * a21) / det 
-                puntos_interseccion.append((x1_int, x2_int)) # Guarda el punto de intersección
-                
-    # Determinar rango adecuado de los ejes X1 y X2 para la gráfica
-    if puntos_interseccion: # Si existen puntos de corte calculados
-        x1_vals = [p[0] for p in puntos_interseccion] # Extrae todos los valores de X1
-        x2_vals = [p[1] for p in puntos_interseccion] # Extrae todos los valores de X2
-        
-        # Establece límites máximos con margen visual del 20%
-        max_x1 = max(max(x1_vals, default=10), 5) * 1.2 # Límite superior eje X1
-        max_x2 = max(max(x2_vals, default=10), 5) * 1.2 # Límite superior eje X2
-        
-        min_x1 = min(min(x1_vals, default=0), 0) - (abs(max_x1) * 0.1 if permitir_negativos else 0.5) # Límite inferior X1
-        min_x2 = min(min(x2_vals, default=0), 0) - (abs(max_x2) * 0.1 if permitir_negativos else 0.5) # Límite inferior X2
-    else: # Límites por defecto si no hay intersecciones válidas
-        min_x1, max_x1 = -1 if permitir_negativos else -0.5, 10
-        min_x2, max_x2 = -1 if permitir_negativos else -0.5, 10
-        
-    # ---------------------------------------------------------
-    # PASO 2: Evaluar la factibilidad de los vértices
-    # ---------------------------------------------------------
-    vertices_factibles = [] # Lista para los vértices que cumplen TODAS las restricciones
-    for px1, px2 in puntos_interseccion: # Recorre cada intersección calculada
-        es_factible = True 
-        
-        # Comprobar restricciones del dominio de variables (No negatividad)
-        if not permitir_negativos and (px1 < -1e-5 or px2 < -1e-5): # Si X1 < 0 o X2 < 0 cuando no se permiten negativos
-            es_factible = False # Punto no factible
-            
-        # Comprobar restricciones ingresadas por el usuario
-        for r in restricciones: # Inspecciona cada restricción del problema
-            val_lh = r["coefs"][0] * px1 + r["coefs"][1] * px2 # Calcula la parte izquierda (A1*X1 + A2*X2)
-            if r["signo"] == "<=" and val_lh > r["b"] + 1e-5: # Violación de <=
-                es_factible = False
-            elif r["signo"] == ">=" and val_lh < r["b"] - 1e-5: # Violación de >=
-                es_factible = False
-            elif r["signo"] == "=" and abs(val_lh - r["b"]) > 1e-5: # Violación de =
-                es_factible = False
-                
-        if es_factible: # Si el punto pasó todas los chequeos de restricción
-            # Evitar guardar puntos duplicados por imprecisión flotante
-            if not any(abs(px1 - v[0]) < 1e-4 and abs(px2 - v[1]) < 1e-4 for v in vertices_factibles):
-                z_val = c1 * px1 + c2 * px2 # Calcula el valor de Z en el vértice
-                vertices_factibles.append((px1, px2, z_val)) # Almacena (X1, X2, Z)
-                
-    # ---------------------------------------------------------
-    # PASO 3: Sombreado de la Región Factible (Malla de Puntos 2D)
-    # ---------------------------------------------------------
-    grid_x1 = np.linspace(min_x1, max_x1, 400) # Genera 400 puntos equidistantes en el eje X1
-    grid_x2 = np.linspace(min_x2, max_x2, 400) # Genera 400 puntos equidistantes en el eje X2
-    X1_mesh, X2_mesh = np.meshgrid(grid_x1, grid_x2) # Crea la malla 2D de coordenadas
-    
-    region_mask = np.ones(X1_mesh.shape, dtype=bool) 
-    
-    # Filtro de no negatividad en la malla
-    if not permitir_negativos: # Si X_j >= 0
-        region_mask &= (X1_mesh >= 0) & (X2_mesh >= 0) # Aplica filtro X1 >= 0 y X2 >= 0
-        
-    # Filtro de restricciones de la interfaz en la malla
-    for r in restricciones: # Recorre cada restricción del usuario
-        lh = r["coefs"][0] * X1_mesh + r["coefs"][1] * X2_mesh # Evalúa A1*X1 + A2*X2 en la malla
-        if r["signo"] == "<=": # Aplica filtro <=
-            region_mask &= (lh <= r["b"] + 1e-5)
-        elif r["signo"] == ">=": # Aplica filtro >=
-            region_mask &= (lh >= r["b"] - 1e-5)
-        elif r["signo"] == "=": # Aplica tolerancia para igualdad =
-            region_mask &= (np.abs(lh - r["b"]) <= (max_x1 - min_x1) * 0.005)
+    rectas = [(a1, a2, b, s) for a1, a2, b, s in rect_proc]
+    if not permitir_negativos:
+        rectas.append((1.0, 0.0, 0.0, ">="))
+        rectas.append((0.0, 1.0, 0.0, ">="))
 
-    # Dibuja la región factible sombreada en azul transparente
+    puntos_interseccion = []
+    for i in range(len(rectas)):
+        for j in range(i + 1, len(rectas)):
+            a11, a12, b1, _ = rectas[i]
+            a21, a22, b2, _ = rectas[j]
+            det = a11 * a22 - a12 * a21
+            if abs(det) > 1e-9:
+                x1_int = (b1 * a22 - a12 * b2) / det
+                x2_int = (a11 * b2 - b1 * a21) / det
+                puntos_interseccion.append((x1_int, x2_int))
+
+    vertices_factibles = []
+    for px1, px2 in puntos_interseccion:
+        if _evaluar_punto(px1, px2, restricciones, permitir_negativos):
+            if not any(
+                abs(px1 - v[0]) < 1e-4 and abs(px2 - v[1]) < 1e-4
+                for v in vertices_factibles
+            ):
+                vx = _limpiar_cero(px1)
+                vy = _limpiar_cero(px2)
+                z_val = _limpiar_cero(c1 * vx + c2 * vy)
+                vertices_factibles.append((vx, vy, z_val))
+
+    if vertices_factibles:
+        base_x1 = [v[0] for v in vertices_factibles]
+        base_x2 = [v[1] for v in vertices_factibles]
+        ref_x1 = max(max(abs(x) for x in base_x1), 5.0)
+        ref_x2 = max(max(abs(y) for y in base_x2), 5.0)
+
+        for a1, a2, b, _ in rect_proc:
+            if abs(a1) > 1e-7:
+                corte_x1 = b / a1
+                if permitir_negativos or corte_x1 >= 0:
+                    if abs(corte_x1) <= ref_x1 * 1.6:
+                        base_x1.append(corte_x1)
+            if abs(a2) > 1e-7:
+                corte_x2 = b / a2
+                if permitir_negativos or corte_x2 >= 0:
+                    if abs(corte_x2) <= ref_x2 * 1.6:
+                        base_x2.append(corte_x2)
+
+        max_x1 = max(max(base_x1, default=5.0), 5.0) * 1.15
+        max_x2 = max(max(base_x2, default=5.0), 5.0) * 1.15
+        min_x1 = min(min(base_x1, default=0.0), 0.0) - (
+            abs(max_x1) * 0.12 if permitir_negativos else 0.5
+        )
+        min_x2 = min(min(base_x2, default=0.0), 0.0) - (
+            abs(max_x2) * 0.12 if permitir_negativos else 0.5
+        )
+    elif puntos_interseccion:
+        x1_vals = [p[0] for p in puntos_interseccion if abs(p[0]) < 1e4]
+        x2_vals = [p[1] for p in puntos_interseccion if abs(p[1]) < 1e4]
+        max_x1 = max(max(x1_vals, default=10.0), 5.0) * 1.2
+        max_x2 = max(max(x2_vals, default=10.0), 5.0) * 1.2
+        min_x1 = min(min(x1_vals, default=0.0), 0.0) - 1.0
+        min_x2 = min(min(x2_vals, default=0.0), 0.0) - 1.0
+    else:
+        min_x1, max_x1 = -1.0, 10.0
+        min_x2, max_x2 = -1.0, 10.0
+
+    grid_x1 = np.linspace(min_x1, max_x1, 400)
+    grid_x2 = np.linspace(min_x2, max_x2, 400)
+    X1_mesh, X2_mesh = np.meshgrid(grid_x1, grid_x2)
+
+    region_mask = np.ones(X1_mesh.shape, dtype=bool)
+    if not permitir_negativos:
+        region_mask &= (X1_mesh >= -1e-6) & (X2_mesh >= -1e-6)
+
+    for a1, a2, b, signo in rect_proc:
+        lh = a1 * X1_mesh + a2 * X2_mesh
+        if signo == "<=":
+            region_mask &= lh <= b + 1e-5
+        elif signo == ">=":
+            region_mask &= lh >= b - 1e-5
+        elif signo == "=":
+            tol = max((max_x1 - min_x1) * 0.004, 1e-3)
+            region_mask &= np.abs(lh - b) <= tol
+
     ax.imshow(
-        region_mask, 
-        extent=(min_x1, max_x1, min_x2, max_x2), 
-        origin='lower', 
-        cmap='Blues', 
-        alpha=0.3 # Opacidad transparente para visualizar el fondo
+        region_mask,
+        extent=(min_x1, max_x1, min_x2, max_x2),
+        origin="lower",
+        cmap="Blues",
+        alpha=0.28,
     )
 
-    # ---------------------------------------------------------
-    # PASO 4: Dibujar y rotular las rectas de restricción
-    # ---------------------------------------------------------
-    colores_rectas = ['#1f77b4', '#ff7f0e', '#2ca02c', '#d62728', '#9467bd', '#8c564b'] # Paleta de colores para las rectas
-    for i, r in enumerate(restricciones): # Recorre cada restricción para trazar su recta
-        a1, a2, b, signo = r["coefs"][0], r["coefs"][1], r["b"], r["signo"] # Coeficientes de la restricción i
-        color = colores_rectas[i % len(colores_rectas)] # Asigna un color distinto a cada recta
-        
-        if abs(a2) > 1e-5: # Si a2 != 0, despejamos X2 = (b - a1*X1) / a2
-            x1_line = np.array([min_x1, max_x1]) # Puntos X1 de extremo a extremo
-            x2_line = (b - a1 * x1_line) / a2 # Puntos X2 correspondientes despejados
-            ax.plot(x1_line, x2_line, label=f"R{i+1}: {a1}X1 + {a2}X2 {signo} {b}", color=color, linewidth=2) # Dibuja la recta
-        else: # Si a2 == 0, es una recta vertical X1 = b / a1
-            x1_val = b / a1 # Coordenada vertical fija en X1
-            ax.axvline(x=x1_val, label=f"R{i+1}: {a1}X1 {signo} {b}", color=color, linewidth=2) # Dibuja recta vertical
+    colores = ["#1f77b4", "#ff7f0e", "#2ca02c", "#9467bd", "#8c564b", "#17becf"]
+    for i, (a1, a2, b, signo) in enumerate(rect_proc):
+        color = colores[i % len(colores)]
+        etiqueta = f"R{i+1}: {a1:g}X1 + {a2:g}X2 {signo} {b:g}"
+        if abs(a2) > 1e-7:
+            x1_line = np.array([min_x1, max_x1])
+            x2_line = (b - a1 * x1_line) / a2
+            ax.plot(x1_line, x2_line, label=etiqueta, color=color, linewidth=2)
+        elif abs(a1) > 1e-7:
+            ax.axvline(x=b / a1, label=etiqueta, color=color, linewidth=2)
 
-    # ---------------------------------------------------------
-    # PASO 5: Dibujar vértices, evaluar Z y destacar la solución óptima
-    # ---------------------------------------------------------
-    if vertices_factibles: # Si se encontraron vértices factibles
-        # Ordena los vértices para determinar el punto óptimo
-        if tipo_obj == "MAXIMIZAR": # Si el objetivo es Maximizar Z
-            vertices_factibles.sort(key=lambda item: item[2], reverse=True) # Ordena de mayor a menor Z
-        else: # Si el objetivo es Minimizar Z
-            vertices_factibles.sort(key=lambda item: item[2]) # Ordena de menor a mayor Z
-            
-        optimo_x1, optimo_x2, optimo_z = vertices_factibles[0] # El primer elemento es el punto óptimo (X1*, X2*, Z*)
-        
-        # Marcado de todos los vértices factibles en la gráfica
-        for vx1, vx2, vz in vertices_factibles: # Recorre los vértices factibles
-            ax.scatter(vx1, vx2, color='black', s=40, zorder=5) # Dibuja punto negro en cada vértice
+    es_no_acotado = estado_solver == "NO_ACOTADO"
+
+    if estado_solver == "INFACTIBLE" or not vertices_factibles:
+        ax.text(
+            0.5,
+            0.5,
+            "Región factible vacía: el problema es INFACTIBLE",
+            transform=ax.transAxes,
+            ha="center",
+            va="center",
+            fontsize=11,
+            color="#b21f2d",
+            weight="bold",
+            bbox=dict(boxstyle="round,pad=0.4", fc="#fff5f5", ec="#b21f2d"),
+            zorder=8,
+        )
+    else:
+        if tipo_obj == "MAXIMIZAR":
+            vertices_factibles.sort(key=lambda item: item[2], reverse=True)
+        else:
+            vertices_factibles.sort(key=lambda item: item[2])
+
+        cx = sum(v[0] for v in vertices_factibles) / len(vertices_factibles)
+        cy = sum(v[1] for v in vertices_factibles) / len(vertices_factibles)
+
+        for vx1, vx2, vz in vertices_factibles:
+            dx = 10 if vx1 >= cx else -68
+            dy = 10 if vx2 >= cy else -24
+            ax.scatter(vx1, vx2, color="black", s=42, zorder=5)
             ax.annotate(
-                f"({round(vx1, 2)}, {round(vx2, 2)})\nZ={round(vz, 2)}", # Texto del vértice (X1, X2) y su Z
-                (vx1, vx2), # Coordenadas del texto
-                textcoords="offset points", 
-                xytext=(8, 8), # Desplazamiento del texto
-                ha='left', 
-                fontsize=8, 
-                bbox=dict(boxstyle="round,pad=0.2", fc="yellow", alpha=0.6) # Caja amarilla para legibilidad
+                f"({vx1:.2f}, {vx2:.2f})\nZ={vz:.2f}",
+                (vx1, vx2),
+                textcoords="offset points",
+                xytext=(dx, dy),
+                ha="left",
+                fontsize=8,
+                bbox=dict(
+                    boxstyle="round,pad=0.2", fc="#fff3cd", ec="#856404", alpha=0.88
+                ),
             )
 
-        # Destacar el Punto Óptimo con un marcador dorado grande
-        ax.scatter(optimo_x1, optimo_x2, color='gold', edgecolor='black', s=150, zorder=6, label=f"Óptimo: ({round(optimo_x1,2)}, {round(optimo_x2,2)})")
+        if not es_no_acotado:
+            opt_x1, opt_x2, opt_z = vertices_factibles[0]
+            ax.scatter(
+                opt_x1,
+                opt_x2,
+                color="gold",
+                edgecolor="black",
+                s=140,
+                zorder=6,
+                label=f"Óptimo ({opt_x1:.2f}, {opt_x2:.2f})",
+            )
 
-        # ---------------------------------------------------------
-        # PASO 6: Trazar la recta de Isoutilidad / Isocosto (F.O. en el óptimo)
-        # ---------------------------------------------------------
-        if abs(c2) > 1e-5: # Si c2 != 0, despejamos X2 = (Z* - c1*X1) / c2
-            x1_iso = np.array([min_x1, max_x1]) # Extensión de la recta en X1
-            x2_iso = (optimo_z - c1 * x1_iso) / c2 # Puntos X2 de la recta de isoutilidad
-            ax.plot(x1_iso, x2_iso, 'r--', linewidth=2.5, label=f"F.O. Óptima (Z*={round(optimo_z, 2)})") # Recta roja punteada
-        elif abs(c1) > 1e-5: # Si c2 == 0, la recta de isoutilidad es vertical X1 = Z* / c1
-            ax.axvline(x=optimo_z / c1, color='r', linestyle='--', linewidth=2.5, label=f"F.O. Óptima (Z*={round(optimo_z, 2)})")
+            if es_multiple:
+                max_z = vertices_factibles[0][2]
+                optimos_iguales = [
+                    (v[0], v[1]) for v in vertices_factibles if abs(v[2] - max_z) < 1e-5
+                ]
+                optimos_iguales.sort(key=lambda pt: (pt[0], pt[1]))
+                if len(optimos_iguales) >= 2:
+                    p1, p2 = optimos_iguales[0], optimos_iguales[-1]
+                    ax.plot(
+                        [p1[0], p2[0]],
+                        [p1[1], p2[1]],
+                        color="#1e7e34",
+                        linewidth=3.5,
+                        zorder=7,
+                        label="Segmento de óptimos múltiples",
+                    )
 
-    else: # Si no existen vértices factibles (Problema Infactible)
-        ax.text(
-            0.5, 0.5, "❌ No tiene solución factible", # Texto en el centro de la gráfica
-            transform=ax.transAxes, 
-            ha='center', va='center', 
-            fontsize=14, color='red', weight='bold',
-            bbox=dict(boxstyle="round", fc="white", ec="red")
-        )
+            if abs(c2) > 1e-7:
+                x1_iso = np.array([min_x1, max_x1])
+                x2_iso = (opt_z - c1 * x1_iso) / c2
+                ax.plot(
+                    x1_iso,
+                    x2_iso,
+                    "r--",
+                    linewidth=2.2,
+                    label=f"F.O. óptima (Z*={opt_z:.2f})",
+                )
+            elif abs(c1) > 1e-7:
+                ax.axvline(
+                    x=opt_z / c1,
+                    color="r",
+                    linestyle="--",
+                    linewidth=2.2,
+                    label=f"F.O. óptima (Z*={opt_z:.2f})",
+                )
+        else:
+            ax.text(
+                0.5,
+                0.92,
+                "Región NO ACOTADA: la función objetivo puede crecer/decrecer sin límite",
+                transform=ax.transAxes,
+                ha="center",
+                va="top",
+                fontsize=9.5,
+                color="#856404",
+                weight="bold",
+                bbox=dict(boxstyle="round,pad=0.35", fc="#fff3cd", ec="#856404"),
+                zorder=8,
+            )
 
-    # ---------------------------------------------------------
-    # PASO 7: Formato final de la figura (Títulos, Ejes y Leyendas)
-    # ---------------------------------------------------------
-    ax.set_xlim(min_x1, max_x1) # Aplica límites en el eje X1
-    ax.set_ylim(min_x2, max_x2) # Aplica límites en el eje X2
-    ax.set_xlabel("Variable X1", fontsize=11, fontweight='bold') # Etiqueta eje horizontal
-    ax.set_ylabel("Variable X2", fontsize=11, fontweight='bold') # Etiqueta eje vertical
-    ax.set_title("Método Gráfico - Región Factible e Isoutilidad", fontsize=13, fontweight='bold') # Título del gráfico
-    ax.axhline(0, color='black', linewidth=1) # Dibuja la línea del eje X1 (y=0)
-    ax.axvline(0, color='black', linewidth=1) # Dibuja la línea del eje X2 (x=0)
-    ax.grid(True, linestyle=':', alpha=0.6) # Red de cuadrícula de fondo
-    ax.legend(loc='upper right', fontsize=8) # Despliega la leyenda con los colores de las restricciones
-    
-    return fig # Retorna el objeto figura listo para renderizar en Streamlit con st.pyplot(fig)
+    ax.set_xlim(min_x1, max_x1)
+    ax.set_ylim(min_x2, max_x2)
+    ax.set_xlabel("X1", fontsize=10, fontweight="bold")
+    ax.set_ylabel("X2", fontsize=10, fontweight="bold")
+    ax.set_title("Método Gráfico - Región Factible", fontsize=12, fontweight="bold")
+    ax.axhline(0, color="black", linewidth=1)
+    ax.axvline(0, color="black", linewidth=1)
+    ax.grid(True, linestyle=":", alpha=0.6)
+    ax.legend(loc="best", fontsize=8)
+    fig.subplots_adjust(left=0.10, right=0.97, top=0.90, bottom=0.12)
+    return fig
