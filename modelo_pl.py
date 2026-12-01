@@ -1,6 +1,11 @@
 import json
 from fractions import Fraction
 
+# Tamaño máximo del modelo (interfaz y archivos). El solver no tiene límite propio:
+# resuelve 80x60 en ~2-3 s; el tope lo pone la usabilidad de la pantalla.
+MAX_VARIABLES = 30
+MAX_RESTRICCIONES = 30
+
 
 def parsear_numero(texto):
     """
@@ -200,10 +205,13 @@ def cargar_json_modelo(ruta_archivo):
     except ValueError as exc:
         return False, str(exc)
 
-    if not (1 <= n_vars <= 15):
-        return False, f"El número de variables (n={n_vars}) debe estar entre 1 y 15."
-    if not (1 <= m_cons <= 20):
-        return False, f"El número de restricciones (m={m_cons}) debe estar entre 1 y 20."
+    if not (1 <= n_vars <= MAX_VARIABLES):
+        return False, f"El número de variables (n={n_vars}) debe estar entre 1 y {MAX_VARIABLES}."
+    if not (1 <= m_cons <= MAX_RESTRICCIONES):
+        return (
+            False,
+            f"El número de restricciones (m={m_cons}) debe estar entre 1 y {MAX_RESTRICCIONES}.",
+        )
     if len(datos["coef_z"]) != n_vars:
         return (
             False,

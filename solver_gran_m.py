@@ -322,7 +322,9 @@ class GranM:
             precio_sombra_norm = Fraction(0)
             if col_aux_i is not None:
                 c0 = fila_0_coefs[col_aux_i]
-                base_val = -c0.const if self.tipo_obj == "MAXIMIZAR" else c0.const
+                # En ambos sentidos la fila (0) guarda c_j - z_j, y para la columna auxiliar
+                # c_j - z_j = -y_i: el precio sombra es el negativo de esa entrada.
+                base_val = -c0.const
                 precio_sombra_norm = base_val * signo_col
 
             precio_sombra_orig = (
@@ -472,86 +474,16 @@ class GranM:
             "rangos_rhs": rangos_rhs,
         }
 
-    def resolver(self, max_iteraciones=200):
-        info_estandar = self.estandarizador.construir()
+    def _analizar_tablero_final(self, tablero_final, estado, mensaje_estado, es_degenerado):
+        """
+        A partir del tablero final (fila (0) = c_j - z_j y filas B^-1·A | B^-1·b) determina
+        factibilidad, solución, óptimos múltiples, degeneración y sensibilidad.
+        Separado de resolver() para que cada parte del método se pueda explicar por aparte.
+        """
         nombres_vars = self.estandarizador.nombres_vars
-        total_vars = len(nombres_vars)
-        signo_penalizacion = Fraction(1) if self.tipo_obj == "MINIMIZAR" else Fraction(-1)
-
-        fila_0_coefs = [TerminoM(c, 0) for c in self.estandarizador.coef_z_expandido]
-        for a in range(1, self.estandarizador.n_artificiales + 1):
-            col_a = nombres_vars.index(f"a{a}")
-            fila_0_coefs[col_a] = TerminoM(0, signo_penalizacion)
-        fila_0_rhs = TerminoM(0, 0)
-
-        operaciones_eliminacion = []
-        for idx_fila, vb in enumerate(self.estandarizador.vars_basicas):
-            if vb.startswith("a"):
-                mult_m = -signo_penalizacion
-                fila_r = self.estandarizador.filas_restricciones[idx_fila]
-                for j in range(total_vars):
-                    fila_0_coefs[j] = fila_0_coefs[j] + TerminoM(0, mult_m * fila_r["coefs"][j])
-                fila_0_rhs = fila_0_rhs + TerminoM(0, mult_m * fila_r["b"])
-
-                operaciones_eliminacion.append(
-                    {
-                        "fila_origen": idx_fila + 1,
-                        "var_artificial": vb,
-                        "mult_m": mult_m,
-                    }
-                )
-
-        filas_actuales = copy.deepcopy(self.estandarizador.filas_restricciones)
-        vars_basicas_actuales = list(self.estandarizador.vars_basicas)
-
-        iteraciones = []
-        estado = "OPTIMO"
-        mensaje_estado = ""
-        es_degenerado = False
         es_multiple = False
         vars_alternativas = []
         solucion_alternativa = None
-
-        for k in range(max_iteraciones):
-            usar_bland = es_degenerado or any(r["b"] == 0 for r in filas_actuales)
-            tablero = self._evaluar_tablero(
-                k,
-                fila_0_coefs,
-                fila_0_rhs,
-                filas_actuales,
-                vars_basicas_actuales,
-                usar_bland=usar_bland,
-            )
-            if tablero["empate_razon"]:
-                es_degenerado = True
-
-            if tablero["col_pivote"] is None:
-                iteraciones.append(tablero)
-                break
-
-            if tablero["fila_pivote"] is None:
-                estado = "NO_ACOTADO"
-                mensaje_estado = (
-                    f"Problema NO ACOTADO: la variable {tablero['var_entrante']} puede crecer "
-                    f"indefinidamente sin violar restricciones ni acotar Z."
-                )
-                iteraciones.append(tablero)
-                break
-
-            fila_0_coefs, fila_0_rhs, filas_actuales, vars_basicas_actuales, ops = (
-                self._aplicar_pivoteo(
-                    fila_0_coefs,
-                    fila_0_rhs,
-                    filas_actuales,
-                    vars_basicas_actuales,
-                    tablero["fila_pivote"],
-                    tablero["col_pivote"],
-                )
-            )
-            tablero["operaciones_pivote"] = ops
-            iteraciones.append(tablero)
-
-        tablero_final = iteraciones[-1]
         valor_z = None
         solucion_x = {}
         holguras_excesos = []
@@ -619,10 +551,6 @@ class GranM:
                 mensaje_estado = "Solución óptima alcanzada correctamente."
 
         return {
-            "metodo": "Gran M",
-            "info_estandar": info_estandar,
-            "operaciones_eliminacion": operaciones_eliminacion,
-            "iteraciones": iteraciones,
             "estado": estado,
             "mensaje_estado": mensaje_estado,
             "es_degenerado": es_degenerado,
@@ -633,4 +561,135 @@ class GranM:
             "solucion_x": solucion_x,
             "holguras_excesos": holguras_excesos,
             "sensibilidad": sensibilidad,
+        }
+
+    def _es_factible(self):
+        """Fase I: minimiza solo la penalización de artificiales (c = 0)."""
+        n = self.estandarizador.n_vars_orig
+        aux = GranM(
+            "MINIMIZAR",
+            [Fraction(0)] * n,
+            self.estandarizador.restricciones_orig,
+            self.permitir_negativos,
+        )
+        return aux.resolver()["estado"] == "OPTIMO"
+
+    def resolver(self, max_iteraciones=None):
+        info_estandar = self.estandarizador.construir()
+        nombres_vars = self.estandarizador.nombres_vars
+        total_vars = len(nombres_vars)
+        signo_penalizacion = Fraction(1) if self.tipo_obj == "MINIMIZAR" else Fraction(-1)
+
+        fila_0_coefs = [TerminoM(c, 0) for c in self.estandarizador.coef_z_expandido]
+        for a in range(1, self.estandarizador.n_artificiales + 1):
+            col_a = nombres_vars.index(f"a{a}")
+            fila_0_coefs[col_a] = TerminoM(0, signo_penalizacion)
+        fila_0_rhs = TerminoM(0, 0)
+
+        operaciones_eliminacion = []
+        for idx_fila, vb in enumerate(self.estandarizador.vars_basicas):
+            if vb.startswith("a"):
+                mult_m = -signo_penalizacion
+                fila_r = self.estandarizador.filas_restricciones[idx_fila]
+                for j in range(total_vars):
+                    fila_0_coefs[j] = fila_0_coefs[j] + TerminoM(0, mult_m * fila_r["coefs"][j])
+                fila_0_rhs = fila_0_rhs + TerminoM(0, mult_m * fila_r["b"])
+
+                operaciones_eliminacion.append(
+                    {
+                        "fila_origen": idx_fila + 1,
+                        "var_artificial": vb,
+                        "mult_m": mult_m,
+                    }
+                )
+
+        filas_actuales = copy.deepcopy(self.estandarizador.filas_restricciones)
+        vars_basicas_actuales = list(self.estandarizador.vars_basicas)
+
+        iteraciones = []
+        estado = "OPTIMO"
+        mensaje_estado = ""
+        es_degenerado = False
+        es_multiple = False
+        vars_alternativas = []
+        solucion_alternativa = None
+
+        if max_iteraciones is None:
+            # Límite holgado proporcional al tamaño (el simplex suele usar ~2-3·m iteraciones).
+            max_iteraciones = max(200, 10 * (total_vars + len(self.estandarizador.filas_restricciones)))
+        terminado = False
+
+        for k in range(max_iteraciones):
+            usar_bland = es_degenerado or any(r["b"] == 0 for r in filas_actuales)
+            tablero = self._evaluar_tablero(
+                k,
+                fila_0_coefs,
+                fila_0_rhs,
+                filas_actuales,
+                vars_basicas_actuales,
+                usar_bland=usar_bland,
+            )
+            if tablero["empate_razon"]:
+                es_degenerado = True
+
+            if tablero["col_pivote"] is None:
+                iteraciones.append(tablero)
+                terminado = True
+                break
+
+            if tablero["fila_pivote"] is None:
+                artificiales_pos = [
+                    vb
+                    for i, vb in enumerate(vars_basicas_actuales)
+                    if vb.startswith("a") and filas_actuales[i]["b"] > 0
+                ]
+                if artificiales_pos and not self._es_factible():
+                    # Hay un rayo, pero la región factible es vacía: el problema es infactible.
+                    estado = "INFACTIBLE"
+                    mensaje_estado = (
+                        f"Problema INFACTIBLE: al detectar un rayo aún quedaban artificiales positivas "
+                        f"({', '.join(artificiales_pos)}) y la fase de factibilidad confirma que no existe "
+                        f"solución que cumpla todas las restricciones."
+                    )
+                    iteraciones.append(tablero)
+                    terminado = True
+                    break
+                estado = "NO_ACOTADO"
+                mensaje_estado = (
+                    f"Problema NO ACOTADO: la variable {tablero['var_entrante']} puede crecer "
+                    f"indefinidamente sin violar restricciones ni acotar Z."
+                )
+                iteraciones.append(tablero)
+                terminado = True
+                break
+
+            fila_0_coefs, fila_0_rhs, filas_actuales, vars_basicas_actuales, ops = (
+                self._aplicar_pivoteo(
+                    fila_0_coefs,
+                    fila_0_rhs,
+                    filas_actuales,
+                    vars_basicas_actuales,
+                    tablero["fila_pivote"],
+                    tablero["col_pivote"],
+                )
+            )
+            tablero["operaciones_pivote"] = ops
+            iteraciones.append(tablero)
+
+        if not terminado:
+            estado = "LIMITE_ITERACIONES"
+            mensaje_estado = (
+                f"Se alcanzó el límite de {max_iteraciones} iteraciones sin llegar al óptimo. "
+                f"Revise el modelo (posible ciclado) o aumente el límite."
+            )
+
+        analisis = self._analizar_tablero_final(
+            iteraciones[-1], estado, mensaje_estado, es_degenerado
+        )
+        return {
+            "metodo": "Gran M",
+            "info_estandar": info_estandar,
+            "operaciones_eliminacion": operaciones_eliminacion,
+            "iteraciones": iteraciones,
+            **analisis,
         }

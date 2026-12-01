@@ -1,0 +1,28 @@
+{
+    "tipo_objetivo": "MAXIMIZAR",
+    "n_vars": 2,
+    "m_cons": 2,
+    "coef_z": [
+        "1",
+        "1"
+    ],
+    "restricciones": [
+        {
+            "coefs": [
+                "1",
+                "1"
+            ],
+            "signo": "<=",
+            "b": "2"
+        },
+        {
+            "coefs": [
+                "1",
+                "1"
+            ],
+            "signo": ">=",
+            "b": "5"
+        }
+    ],
+    "permitir_negativos": false
+}

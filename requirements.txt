@@ -25,11 +25,3 @@ source venv/bin/activate
 En Windows (PowerShell):python -m venv venv
 .\venv\Scripts\Activate.ps1
 Instalar las librerías requeridas:pip install -r requirements.txt
-
-Ejecución
-Con el entorno virtual activo, ejecuta desde la raíz del proyecto:
-En Linux / macOS:python3 app.pyw
-En Windows (PowerShell / CMD o doble clic sin consola):python app.pyw
-
-Equipo de Desarrollo
-Jonatan Andrés Bedoya ZapataSergio IdárragaJose Albornoz

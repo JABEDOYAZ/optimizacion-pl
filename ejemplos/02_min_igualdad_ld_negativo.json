@@ -1,0 +1,36 @@
+{
+    "tipo_objetivo": "MINIMIZAR",
+    "n_vars": 2,
+    "m_cons": 3,
+    "coef_z": [
+        "4",
+        "1"
+    ],
+    "restricciones": [
+        {
+            "coefs": [
+                "3",
+                "1"
+            ],
+            "signo": "=",
+            "b": "3"
+        },
+        {
+            "coefs": [
+                "4",
+                "3"
+            ],
+            "signo": ">=",
+            "b": "6"
+        },
+        {
+            "coefs": [
+                "-1",
+                "-2"
+            ],
+            "signo": ">=",
+            "b": "-4"
+        }
+    ],
+    "permitir_negativos": false
+}
