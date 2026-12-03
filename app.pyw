@@ -1,7 +1,12 @@
 import sys
+from importlib import import_module
 import tkinter as tk
 from tkinter import filedialog, messagebox
-import matplotlib.pyplot as plt
+
+try:
+    plt = import_module("matplotlib.pyplot")
+except ImportError:
+    plt = None
 
 from modelo_pl import generar_json_modelo
 from vistas import VistaFormulacion, VistaResultados
@@ -35,7 +40,8 @@ class AplicacionPL:
             widget.destroy()
 
     def al_cerrar(self):
-        plt.close("all")
+        if plt is not None:
+            plt.close("all")
         self.root.quit()
         self.root.destroy()
         sys.exit(0)
