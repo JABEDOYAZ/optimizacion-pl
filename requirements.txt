@@ -1,27 +1,11 @@
-Aplicación de Programación Lineal (Optimización I)
-Aplicación de escritorio desarrollada en Python con interfaz gráfica nativa (Tkinter) para formular, validar y resolver problemas de Programación Lineal mediante el Método Simplex de la Gran M y el Método Gráfico (2D), con aritmética exacta basada en fracciones, Análisis de Sensibilidad post-óptimo y exportación de reportes paso a paso a PDF.
-Proyecto desarrollado para la asignatura Optimización I — Facultad de Ingeniería, Departamento de Ingeniería de Sistemas, Universidad de Antioquia.
-Características Principales
-Arquitectura Modular Consolidada: Separación clara entre la aplicación principal (app.pyw), las vistas gráficas (vistas.py), el modelo y estandarización (modelo_pl.py), el motor matemático (solver_gran_m.py) y el motor gráfico (graph.py).Interfaz Gráfica Guiada (Tkinter): Flujo de formulación por etapas con validación progresiva, edición dinámica del modelo sin reiniciar la aplicación y visualización de resultados en tres pestañas (Solución / Paso a Paso, Método Gráfico y Análisis de Sensibilidad).Formulación Manual y Persistencia en JSON: Permite ingresar modelos manualmente o importarlos desde archivos .json con validación de esquema, así como exportar el problema actual a .json para reutilizarlo.Formatos Numéricos Flexibles: Admite enteros (5), decimales con punto o coma (0.1 / 0,1) y fracciones (1/10), permitiendo alternar la visualización de tableros y resultados entre fracciones exactas y decimales.Validación Estricta y Estandarización Automática: Verificación de coeficientes no nulos en la función objetivo (c_j \neq 0), restricciones consistentes, normalización automática de lados derechos negativos (b_i < 0), desdoblamiento de variables libres (X_j = X_j^+ - X_j^-) y construcción de forma aumentada (holgura, exceso y artificiales).Diagnóstico Completo y Prevención de Ciclado: Ejecución paso a paso (con operaciones elementales de Gauss-Jordan) o solución directa, aplicando regla de Bland ante degeneración e identificando soluciones óptimas únicas, soluciones óptimas múltiples (calculando un vértice óptimo alternativo), soluciones degeneradas, problemas no acotados y problemas infactibles.Análisis de Sensibilidad Post-Óptimo: Cálculo automático de precios sombra, costos reducidos, rangos de optimalidad para los coeficientes de la función objetivo (c_j) y rangos de factibilidad para los lados derechos (b_i).Método Gráfico 2D (n = 2): Renderizado con Matplotlib que muestra la región factible sombreada, rectas de restricción rotuladas, evaluación de vértices, segmento de óptimos múltiples y recta de isoutilidad/isocosto en el punto óptimo.Exportación a PDF: Generación nativa (sin dependencias externas pesadas) de un informe .pdf con la forma aumentada, cada tablero e iteración del Simplex, el resultado final, el análisis de sensibilidad y el gráfico 2D incrustado (cuando n = 2).
-Estructura del Proyecto
-optimizacion-pl/
-├── app.pyw                 # Orquestador principal, ventana raíz y navegación entre vistas
-├── vistas.py               # Interfaces de formulación, resultados, sensibilidad y exportación PDF
-├── modelo_pl.py            # Aritmética exacta (TerminoM), validaciones, JSON y estandarización
-├── solver_gran_m.py        # Motor del Método Simplex de la Gran M y análisis de sensibilidad
-├── graph.py                # Motor gráfico 2D (Matplotlib + NumPy)
-├── requirements.txt        # Dependencias externas de Python
-└── README.md               # Documentación de instalación y uso
-
-Requisitos Previos
-Python 3.10 o superior.Tkinter (paquete del sistema para interfaz gráfica):Linux Mint / Ubuntu / Debian:sudo apt update
-sudo apt install python3-tk -y
-Windows / macOS: Viene incluido por defecto con el instalador oficial de Python.Dependencias externas de Python: numpy, matplotlib y pillow (utilizada por Matplotlib para incrustar el gráfico JPEG al exportar a PDF).
-Instalación
-Clonar el repositorio:git clone https://github.com/JABEDOYAZ/optimizacion-pl.git
-cd optimizacion-pl
-Crear y activar un entorno virtual:En Linux Mint / macOS:python3 -m venv venv
-source venv/bin/activate
-En Windows (PowerShell):python -m venv venv
-.\venv\Scripts\Activate.ps1
-Instalar las librerías requeridas:pip install -r requirements.txt
+contourpy==1.4.0
+cycler==0.12.1
+fonttools==4.69.1
+kiwisolver==1.5.1
+matplotlib==3.11.2
+numpy==2.5.5
+packaging==26.4
+pillow==13.0.0
+pyparsing==3.3.3
+python-dateutil==4.0.0
+tzdata==2026.6
