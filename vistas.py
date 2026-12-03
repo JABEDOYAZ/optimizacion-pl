@@ -1,17 +1,18 @@
 import io
 import os
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, font as tkfont, messagebox, ttk
+
 import matplotlib.pyplot as plt
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 
-from graph import generar_grafico_2d
 from exportar_resultados import (
     excel_disponible,
     exportar_csv,
     exportar_excel,
     exportar_json_resultados,
 )
+from graph import generar_grafico_2d
 from modelo_pl import (
     MAX_RESTRICCIONES,
     MAX_VARIABLES,
@@ -41,24 +42,72 @@ class VistaFormulacion(tk.Frame):
         self.app = app
         self.entradas_z = []
         self.entradas_restricciones = []
+        self._id_after_val = None
         self.pack(fill="both", expand=True)
         self._construir_ui()
 
     def _construir_ui(self):
+        self._canvas_form = tk.Canvas(self, highlightthickness=0)
+        scrollbar_y = ttk.Scrollbar(
+            self, orient="vertical", command=self._canvas_form.yview
+        )
+        contenido = tk.Frame(self._canvas_form)
+
+        contenido.bind(
+            "<Configure>",
+            lambda _e: self._canvas_form.configure(
+                scrollregion=self._canvas_form.bbox("all")
+            ),
+        )
+        win_id = self._canvas_form.create_window((0, 0), window=contenido, anchor="nw")
+        self._canvas_form.bind(
+            "<Configure>",
+            lambda e: self._canvas_form.itemconfig(win_id, width=e.width),
+        )
+        self._canvas_form.configure(yscrollcommand=scrollbar_y.set)
+
+        scrollbar_y.pack(side="right", fill="y")
+        self._canvas_form.pack(side="left", fill="both", expand=True)
+
+        def _buscar_canvas_interno(widget):
+            actual = widget
+            while isinstance(actual, tk.Misc) and actual is not self._canvas_form:
+                if isinstance(actual, tk.Canvas):
+                    y0, y1 = actual.yview()
+                    if (y1 - y0) < 0.999:
+                        return actual
+                actual = actual.master
+            return None
+
+        def _on_mousewheel(event):
+            if not self._canvas_form.winfo_exists():
+                return
+            destino = _buscar_canvas_interno(event.widget) or self._canvas_form
+            if event.num == 4:
+                destino.yview_scroll(-1, "units")
+            elif event.num == 5:
+                destino.yview_scroll(1, "units")
+            elif event.delta:
+                destino.yview_scroll(int(-1 * (event.delta / 120)), "units")
+
+        self.app.root.bind_all("<Button-4>", _on_mousewheel)
+        self.app.root.bind_all("<Button-5>", _on_mousewheel)
+        self.app.root.bind_all("<MouseWheel>", _on_mousewheel)
+
         tk.Label(
-            self,
+            contenido,
             text="Definición del Modelo de Programación Lineal",
             font=("Arial", 16, "bold"),
         ).pack(anchor="w", pady=(0, 2))
 
         tk.Label(
-            self,
+            contenido,
             text="Formatos numéricos: enteros (5), decimales (0.2 o 0,2) y fracciones (2/5).",
             font=("Arial", 9, "italic"),
             fg="#444444",
         ).pack(anchor="w", pady=(0, 8))
 
-        frame_origen = tk.LabelFrame(self, text="Modo de Ingreso", padx=10, pady=8)
+        frame_origen = tk.LabelFrame(contenido, text="Modo de Ingreso", padx=10, pady=8)
         frame_origen.pack(fill="x", pady=(0, 6))
 
         tk.Button(
@@ -84,7 +133,7 @@ class VistaFormulacion(tk.Frame):
         ).pack(side="left", padx=10)
 
         frame_etapa1 = tk.LabelFrame(
-            self, text="1. Objetivo, Dimensiones y Función Objetivo", padx=10, pady=10
+            contenido, text="1. Objetivo, Dimensiones y Función Objetivo", padx=10, pady=10
         )
         frame_etapa1.pack(fill="x", pady=5)
 
@@ -143,17 +192,17 @@ class VistaFormulacion(tk.Frame):
         ).pack(anchor="e", pady=5)
 
         self.frame_etapa2 = tk.LabelFrame(
-            self, text="2. Restricciones y Signo de Variables", padx=10, pady=10
+            contenido, text="2. Restricciones y Signo de Variables", padx=10, pady=10
         )
         self.frame_etapa3 = tk.LabelFrame(
-            self, text="3. Modo y Formato de Solución", padx=10, pady=10
+            contenido, text="3. Modo y Formato de Solución", padx=10, pady=10
         )
 
         if self.app.modelo_actual:
             self._validar_y_abrir_etapa2(
                 restricciones_previas=self.app.modelo_actual["restricciones"]
             )
-            self._validar_y_abrir_etapa3()
+            self._abrir_panel_etapa3()
 
     def _obtener_dimensiones(self):
         try:
@@ -218,6 +267,10 @@ class VistaFormulacion(tk.Frame):
         self.app.mostrar_vista_formulacion()
 
     def _al_cambiar_dimensiones(self):
+        if self._id_after_val is not None:
+            self.after_cancel(self._id_after_val)
+            self._id_after_val = None
+
         dims = self._obtener_dimensiones()
         if dims is None:
             return
@@ -356,13 +409,31 @@ class VistaFormulacion(tk.Frame):
             variable=self.app.permitir_neg_var,
         ).pack(anchor="w", pady=5)
 
-        tk.Button(
+        self.btn_continuar_etapa3 = tk.Button(
             self.frame_etapa2,
             text="Continuar a Opciones de Solución",
             bg="#1f77b4",
             fg="white",
             command=self._validar_y_abrir_etapa3,
-        ).pack(anchor="e", pady=5)
+        )
+        self.btn_continuar_etapa3.pack(anchor="e", pady=5)
+
+        self.frame_progreso_val = tk.Frame(self.frame_etapa2)
+        self.lbl_progreso_val = tk.Label(
+            self.frame_progreso_val,
+            text="Estamos revisando la validez del modelo: validación actual al 0%",
+            font=("Arial", 9, "bold"),
+            fg="#1f77b4",
+        )
+        self.lbl_progreso_val.pack(anchor="w")
+
+        self.barra_progreso_val = ttk.Progressbar(
+            self.frame_progreso_val,
+            orient="horizontal",
+            mode="determinate",
+            maximum=100,
+        )
+        self.barra_progreso_val.pack(fill="x", pady=(2, 0))
 
     def _recopilar_y_validar_modelo(self):
         dims = self._obtener_dimensiones()
@@ -403,13 +474,118 @@ class VistaFormulacion(tk.Frame):
         }
         return True
 
-    def _validar_y_abrir_etapa3(self):
-        if not self._recopilar_y_validar_modelo():
-            return
+    def _actualizar_progreso_validacion(self, porcentaje):
+        porcentaje = max(0, min(100, int(porcentaje)))
+        self.barra_progreso_val["value"] = porcentaje
+        self.lbl_progreso_val.config(
+            text=f"Estamos revisando la validez del modelo: validación actual al {porcentaje}%"
+        )
 
+    def _validar_y_abrir_etapa3(self):
+        if self._id_after_val is not None:
+            self.after_cancel(self._id_after_val)
+            self._id_after_val = None
+
+        dims = self._obtener_dimensiones()
+        if dims is None:
+            return
+        n_vars, m_cons = dims
+
+        self.frame_etapa3.pack_forget()
+        self.btn_continuar_etapa3.config(state="disabled")
+        self.frame_progreso_val.pack(fill="x", pady=(4, 2))
+        self._actualizar_progreso_validacion(0)
+        self.update_idletasks()
+        self._canvas_form.yview_moveto(1.0)
+
+        total_pasos = m_cons + 1
+
+        def abortar_con_error(titulo, mensaje):
+            self._id_after_val = None
+            self.frame_progreso_val.pack_forget()
+            self.btn_continuar_etapa3.config(state="normal")
+            messagebox.showerror(titulo, mensaje)
+
+        def validar_paso_z():
+            try:
+                coef_z = [parsear_numero(e.get()) for e in self.entradas_z]
+            except ValueError as exc:
+                abortar_con_error("Error de entrada", str(exc))
+                return
+
+            valido_z, msg_z = validar_funcion_objetivo(coef_z)
+            if not valido_z:
+                abortar_con_error("Error en Z", msg_z)
+                return
+
+            self._actualizar_progreso_validacion((1 / total_pasos) * 100)
+            self._id_after_val = self.after(
+                5, lambda: validar_paso_restriccion(0, coef_z, [])
+            )
+
+        def validar_paso_restriccion(idx, coef_z, restricciones_ok):
+            if idx >= m_cons:
+                valido_r, errores_r = validar_restricciones(restricciones_ok, n_vars)
+                if not valido_r:
+                    abortar_con_error("Error en Restricciones", "\n".join(errores_r))
+                    return
+
+                self._actualizar_progreso_validacion(100)
+                self.app.modelo_actual = {
+                    "tipo_objetivo": self.app.tipo_obj_var.get(),
+                    "n_vars": n_vars,
+                    "m_cons": m_cons,
+                    "coef_z": coef_z,
+                    "restricciones": restricciones_ok,
+                    "permitir_negativos": self.app.permitir_neg_var.get(),
+                }
+                self._id_after_val = self.after(150, finalizar_exito)
+                return
+
+            fila_entries, combo_signo, e_b = self.entradas_restricciones[idx]
+            try:
+                coefs = [parsear_numero(e.get()) for e in fila_entries]
+                b_val = parsear_numero(e_b.get())
+            except ValueError as exc:
+                abortar_con_error(
+                    "Error de entrada", f"Restricción {idx + 1}: {exc}"
+                )
+                return
+
+            signo = combo_signo.get()
+            if signo not in ("<=", ">=", "="):
+                abortar_con_error(
+                    "Error en Restricciones",
+                    f"Restricción {idx + 1}: signo '{signo}' no válido (use <=, >= o =).",
+                )
+                return
+            if all(c == 0 for c in coefs):
+                abortar_con_error(
+                    "Error en Restricciones",
+                    f"Restricción {idx + 1} inválida: todos los coeficientes son cero.",
+                )
+                return
+
+            restricciones_ok.append({"coefs": coefs, "signo": signo, "b": b_val})
+            porcentaje = ((idx + 2) / total_pasos) * 100
+            self._actualizar_progreso_validacion(porcentaje)
+
+            self._id_after_val = self.after(
+                5, lambda: validar_paso_restriccion(idx + 1, coef_z, restricciones_ok)
+            )
+
+        def finalizar_exito():
+            self._id_after_val = None
+            self.frame_progreso_val.pack_forget()
+            self.btn_continuar_etapa3.config(state="normal")
+            self._abrir_panel_etapa3()
+
+        self._id_after_val = self.after(5, validar_paso_z)
+
+    def _abrir_panel_etapa3(self):
         for w in self.frame_etapa3.winfo_children():
             w.destroy()
-        self.frame_etapa3.pack(fill="x", pady=5)
+        self.frame_etapa3.pack(fill="x", pady=(5, 10))
 
         fila_opciones = tk.Frame(self.frame_etapa3)
         fila_opciones.pack(fill="x")
@@ -443,6 +619,9 @@ class VistaFormulacion(tk.Frame):
             font=("Arial", 10, "bold"),
             command=self._ejecutar,
         ).pack(side="right", padx=10)
+
+        self.update_idletasks()
+        self._canvas_form.yview_moveto(1.0)
 
     def _ejecutar(self):
         if self._recopilar_y_validar_modelo():
@@ -926,6 +1105,52 @@ class VistaResultados(tk.Frame):
         except Exception as exc:
             messagebox.showerror("Error al exportar PDF", f"No se pudo guardar el PDF:\n{exc}")
 
+    def _crear_contenedor_desplazable(self, contenedor):
+        canvas_scroll = tk.Canvas(contenedor, highlightthickness=0)
+        scrollbar_y = ttk.Scrollbar(
+            contenedor, orient="vertical", command=canvas_scroll.yview
+        )
+        frame_scrollable = tk.Frame(canvas_scroll)
+
+        frame_scrollable.bind(
+            "<Configure>",
+            lambda _e: canvas_scroll.configure(scrollregion=canvas_scroll.bbox("all")),
+        )
+        win_id = canvas_scroll.create_window((0, 0), window=frame_scrollable, anchor="nw")
+        canvas_scroll.bind(
+            "<Configure>", lambda e: canvas_scroll.itemconfig(win_id, width=e.width)
+        )
+        canvas_scroll.configure(yscrollcommand=scrollbar_y.set)
+
+        def _on_mousewheel(event):
+            w = event.widget
+            canvas_objetivo = None
+            while isinstance(w, tk.Misc):
+                if isinstance(w, (ttk.Treeview, tk.Text)):
+                    y0, y1 = w.yview()
+                    if (y1 - y0) < 0.999:
+                        return
+                if isinstance(w, tk.Canvas) and canvas_objetivo is None:
+                    y0, y1 = w.yview()
+                    if (y1 - y0) < 0.999:
+                        canvas_objetivo = w
+                w = w.master
+            if canvas_objetivo is not None and canvas_objetivo.winfo_exists():
+                if event.num == 4:
+                    canvas_objetivo.yview_scroll(-1, "units")
+                elif event.num == 5:
+                    canvas_objetivo.yview_scroll(1, "units")
+                elif event.delta:
+                    canvas_objetivo.yview_scroll(int(-1 * (event.delta / 120)), "units")
+
+        self.app.root.bind_all("<Button-4>", _on_mousewheel)
+        self.app.root.bind_all("<Button-5>", _on_mousewheel)
+        self.app.root.bind_all("<MouseWheel>", _on_mousewheel)
+
+        canvas_scroll.pack(side="left", fill="both", expand=True)
+        scrollbar_y.pack(side="right", fill="y")
+        return frame_scrollable
+
     def _construir_ui(self):
         mod = self.app.modelo_actual
         usar_frac = self.app.fracciones_var.get()
@@ -965,7 +1190,11 @@ class VistaResultados(tk.Frame):
         ).pack(side="left", padx=5)
 
         boton_exportar = tk.Menubutton(
-            barra_top, text="Exportar resultados ▾", relief="raised", bg="#17a2b8", fg="white",
+            barra_top,
+            text="Exportar resultados ▾",
+            relief="raised",
+            bg="#17a2b8",
+            fg="white",
             font=("Arial", 9, "bold"),
         )
         menu_exp = tk.Menu(boton_exportar, tearoff=0)
@@ -994,10 +1223,11 @@ class VistaResultados(tk.Frame):
         notebook.add(tab_grafico, text="Método Gráfico")
         notebook.add(tab_sensibilidad, text="Análisis de Sensibilidad")
 
+        frame_contenido_pasos = self._crear_contenedor_desplazable(tab_pasos)
         if self.app.modo_sol_var.get() == "Paso a paso":
-            self._construir_paso_a_paso(tab_pasos, mod, res, usar_frac)
+            self._construir_paso_a_paso(frame_contenido_pasos, mod, res, usar_frac)
         else:
-            self._dibujar_resumen_solucion(tab_pasos, res, usar_frac)
+            self._dibujar_resumen_solucion(frame_contenido_pasos, res, usar_frac)
 
         if mod["n_vars"] == 2:
             plt.close("all")
@@ -1029,41 +1259,8 @@ class VistaResultados(tk.Frame):
 
         self._construir_sensibilidad(tab_sensibilidad, res, usar_frac)
 
-    def _construir_paso_a_paso(self, contenedor, mod, res, usar_frac):
+    def _construir_paso_a_paso(self, frame_scrollable, mod, res, usar_frac):
         info_estandar = res["info_estandar"]
-
-        canvas_scroll = tk.Canvas(contenedor, highlightthickness=0)
-        scrollbar_y = ttk.Scrollbar(
-            contenedor, orient="vertical", command=canvas_scroll.yview
-        )
-        frame_scrollable = tk.Frame(canvas_scroll)
-
-        frame_scrollable.bind(
-            "<Configure>",
-            lambda e: canvas_scroll.configure(scrollregion=canvas_scroll.bbox("all")),
-        )
-        win_id = canvas_scroll.create_window((0, 0), window=frame_scrollable, anchor="nw")
-        canvas_scroll.bind(
-            "<Configure>", lambda e: canvas_scroll.itemconfig(win_id, width=e.width)
-        )
-        canvas_scroll.configure(yscrollcommand=scrollbar_y.set)
-
-        def _on_mousewheel(event):
-            if not canvas_scroll.winfo_exists():
-                return
-            if event.num == 4:
-                canvas_scroll.yview_scroll(-1, "units")
-            elif event.num == 5:
-                canvas_scroll.yview_scroll(1, "units")
-            elif event.delta:
-                canvas_scroll.yview_scroll(int(-1 * (event.delta / 120)), "units")
-
-        self.app.root.bind_all("<Button-4>", _on_mousewheel)
-        self.app.root.bind_all("<Button-5>", _on_mousewheel)
-        self.app.root.bind_all("<MouseWheel>", _on_mousewheel)
-
-        canvas_scroll.pack(side="left", fill="both", expand=True)
-        scrollbar_y.pack(side="right", fill="y")
 
         texto_info = tk.Text(
             frame_scrollable, height=9, wrap="word", font=("Consolas", 10)
@@ -1183,6 +1380,46 @@ class VistaResultados(tk.Frame):
 
         self._dibujar_resumen_solucion(frame_scrollable, res, usar_frac)
 
+    def _crear_tabla_resumen(self, padre, titulo, columnas, filas, anchos):
+        marco = tk.LabelFrame(
+            padre, text=titulo, padx=8, pady=6, font=("Arial", 10, "bold")
+        )
+        fuente = tkfont.nametofont("TkDefaultFont")
+        anchos_finales = []
+        for idx, (col, ancho_base) in enumerate(zip(columnas, anchos)):
+            ancho_contenido = max(
+                [fuente.measure(str(fila[idx])) for fila in filas] + [fuente.measure(col)],
+                default=0,
+            ) + 26
+            anchos_finales.append(max(ancho_base, ancho_contenido))
+
+        alto_filas = min(max(len(filas), 3), 10)
+        tree = ttk.Treeview(
+            marco, columns=columnas, show="headings", height=alto_filas
+        )
+        for idx, (col, ancho) in enumerate(zip(columnas, anchos_finales)):
+            es_ultima = idx == len(columnas) - 1
+            tree.heading(col, text=col)
+            tree.column(
+                col,
+                width=ancho,
+                minwidth=ancho,
+                anchor="center",
+                stretch=es_ultima,
+            )
+
+        for fila in filas:
+            tree.insert("", "end", values=fila)
+
+        scroll_y = ttk.Scrollbar(marco, orient="vertical", command=tree.yview)
+        scroll_x = ttk.Scrollbar(marco, orient="horizontal", command=tree.xview)
+        tree.configure(yscrollcommand=scroll_y.set, xscrollcommand=scroll_x.set)
+
+        scroll_x.pack(side="bottom", fill="x")
+        scroll_y.pack(side="right", fill="y")
+        tree.pack(side="left", fill="both", expand=True)
+        return marco
+
     def _dibujar_resumen_solucion(self, padre, res, usar_frac):
         frame_res = tk.LabelFrame(
             padre,
@@ -1211,55 +1448,79 @@ class VistaResultados(tk.Frame):
             text=f"{res['mensaje_estado']}   |   Valor óptimo Z* = {z_txt}",
             fg="#1e7e34",
             font=("Arial", 11, "bold"),
-        ).pack(anchor="w", pady=(0, 6))
+            wraplength=950,
+            justify="left",
+        ).pack(anchor="w", pady=(0, 8))
 
-        vars_txt = "   |   ".join(
-            [
-                f"{var} = {formatear_numero(val, usar_frac)}"
+        panel_tablas = tk.Frame(frame_res)
+        panel_tablas.pack(fill="x", pady=4)
+        panel_tablas.columnconfigure(0, weight=1)
+        panel_tablas.columnconfigure(1, weight=1)
+
+        sol_alt = res.get("solucion_alternativa")
+        if sol_alt:
+            cols_vars = ("Variable", "Valor óptimo", "Óptimo alternativo")
+            filas_vars = [
+                (
+                    var,
+                    formatear_numero(val, usar_frac),
+                    formatear_numero(sol_alt.get(var, 0), usar_frac),
+                )
                 for var, val in res["solucion_x"].items()
             ]
+            anchos_vars = (100, 120, 140)
+        else:
+            cols_vars = ("Variable", "Valor")
+            filas_vars = [
+                (var, formatear_numero(val, usar_frac))
+                for var, val in res["solucion_x"].items()
+            ]
+            anchos_vars = (120, 150)
+
+        tabla_vars = self._crear_tabla_resumen(
+            panel_tablas,
+            f"Variables de decisión ({len(filas_vars)})",
+            cols_vars,
+            filas_vars,
+            anchos_vars,
         )
-        tk.Label(
-            frame_res,
-            text=f"Variables de decisión: {vars_txt}",
-            font=("Consolas", 10, "bold"),
-        ).pack(anchor="w", pady=3)
 
         if res["holguras_excesos"]:
-            holg_txt = "   |   ".join(
-                [
-                    f"{h['restriccion']} ({h['tipo']}): {formatear_numero(h['valor'], usar_frac)}"
-                    for h in res["holguras_excesos"]
-                ]
+            tabla_vars.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+            filas_holg = [
+                (
+                    h["restriccion"],
+                    h["tipo"],
+                    formatear_numero(h["valor"], usar_frac),
+                )
+                for h in res["holguras_excesos"]
+            ]
+            tabla_holg = self._crear_tabla_resumen(
+                panel_tablas,
+                f"Holguras / Excesos ({len(filas_holg)})",
+                ("Restricción", "Tipo", "Valor"),
+                filas_holg,
+                (100, 120, 120),
             )
-            tk.Label(
-                frame_res,
-                text=f"Holguras / Excesos: {holg_txt}",
-                font=("Consolas", 9),
-                wraplength=950,
-                justify="left",
-            ).pack(anchor="w", pady=3)
+            tabla_holg.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+        else:
+            tabla_vars.grid(row=0, column=0, columnspan=2, sticky="nsew")
 
         if res["es_multiple"]:
             msg_mult = (
                 f"Soluciones óptimas múltiples detectadas (variables no básicas con costo reducido 0: "
                 f"{', '.join(res['vars_alternativas'])})."
             )
-            if res["solucion_alternativa"]:
-                alt_txt = ", ".join(
-                    [
-                        f"{k} = {formatear_numero(v, usar_frac)}"
-                        for k, v in res["solucion_alternativa"].items()
-                    ]
-                )
-                msg_mult += f"\nVértice óptimo alternativo: ({alt_txt}) con Z* = {z_txt}."
+            if sol_alt:
+                msg_mult += f" Vértice óptimo alternativo mostrado en la tabla de variables (con Z* = {z_txt})."
             tk.Label(
                 frame_res,
                 text=msg_mult,
                 fg="#0056b3",
                 font=("Arial", 9, "bold"),
+                wraplength=950,
                 justify="left",
-            ).pack(anchor="w", pady=4)
+            ).pack(anchor="w", pady=(8, 2))
 
         if res["es_degenerado"]:
             tk.Label(
@@ -1267,7 +1528,9 @@ class VistaResultados(tk.Frame):
                 text="Solución degenerada: al menos una variable básica vale 0 o hubo empate en razón mínima.",
                 fg="#856404",
                 font=("Arial", 9, "bold"),
-            ).pack(anchor="w", pady=4)
+                wraplength=950,
+                justify="left",
+            ).pack(anchor="w", pady=(4, 0))
 
     def _construir_sensibilidad(self, contenedor, res, usar_frac):
         sens = res.get("sensibilidad")
@@ -1289,18 +1552,40 @@ class VistaResultados(tk.Frame):
         def tabla(padre, titulo, columnas, filas, anchos):
             marco = tk.LabelFrame(padre, text=titulo, padx=6, pady=6, font=("Arial", 10, "bold"))
             marco.pack(fill="x", pady=6)
+
+            fuente = tkfont.nametofont("TkDefaultFont")
+            anchos_finales = []
+            for idx, (col, ancho_base) in enumerate(zip(columnas, anchos)):
+                ancho_contenido = max(
+                    [fuente.measure(str(fila[idx])) for fila in filas] + [fuente.measure(col)],
+                    default=0,
+                ) + 28
+                anchos_finales.append(max(ancho_base, ancho_contenido))
+
             tree = ttk.Treeview(
                 marco, columns=columnas, show="headings", height=min(max(len(filas), 1), 10)
             )
-            for col, ancho in zip(columnas, anchos):
+            for idx, (col, ancho) in enumerate(zip(columnas, anchos_finales)):
+                es_ultima = idx == len(columnas) - 1
                 tree.heading(col, text=col)
-                tree.column(col, width=ancho, anchor="w" if ancho > 200 else "center")
+                tree.column(
+                    col,
+                    width=ancho,
+                    minwidth=ancho,
+                    anchor="w" if ancho > 200 else "center",
+                    stretch=es_ultima,
+                )
+
             for fila in filas:
                 tree.insert("", "end", values=fila)
+
             scroll_y = ttk.Scrollbar(marco, orient="vertical", command=tree.yview)
-            tree.configure(yscrollcommand=scroll_y.set)
-            tree.pack(side="left", fill="x", expand=True)
+            scroll_x = ttk.Scrollbar(marco, orient="horizontal", command=tree.xview)
+            tree.configure(yscrollcommand=scroll_y.set, xscrollcommand=scroll_x.set)
+
+            scroll_x.pack(side="bottom", fill="x")
             scroll_y.pack(side="right", fill="y")
+            tree.pack(side="left", fill="both", expand=True)
             return tree
 
         canvas_s = tk.Canvas(contenedor, highlightthickness=0)
@@ -1337,7 +1622,7 @@ class VistaResultados(tk.Frame):
             "1. Restricciones: precio sombra y rango de lado derecho (b_i)",
             ("Restricción", "LD actual", "Precio sombra", "b_i mínimo", "b_i máximo", "Interpretación"),
             filas_r,
-            (90, 90, 100, 90, 90, 330),
+            (80, 80, 95, 80, 80, 420),
         )
 
         # 2. Variables: valor, costo reducido y rango del coeficiente c_j
@@ -1362,7 +1647,7 @@ class VistaResultados(tk.Frame):
             "2. Variables: costo reducido y rango de optimalidad de c_j",
             ("Variable", "Estado", "Valor", "Costo reducido", "c_j actual", "c_j mínimo", "c_j máximo", "Nota"),
             filas_v,
-            (75, 80, 70, 100, 80, 80, 80, 300),
+            (65, 75, 60, 95, 75, 75, 75, 480),
         )
 
         tk.Label(
